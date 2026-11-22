@@ -127,6 +127,59 @@ class TestDiscovery(VaultCase):
         self.assertEqual(sum(1 for c in fv.calls() if c[0] == "version"), 1)
 
 
+GUARDRAILS = {"conventions": [{"link": "p/conventions/log", "title": "Log", "kind": "convention", "level": "must",
+                               "rule": "use the logger", "scope_match": ["src/**"], "status": "active"}],
+              "architecture": [{"link": "p/architecture/constraints", "title": "C", "kind": "constraint",
+                                "level": "must", "rule": "C-1: no network", "scope_match": [], "status": "active"}],
+              "adrs": [{"link": "p/architecture/adr/adr-0001", "title": "A", "kind": "adr", "level": "must",
+                        "rule": "use sqlite", "scope_match": [], "status": "accepted"}]}
+
+
+class TestGuardrails(VaultCase):
+    def test_contract_1_returns_nothing_and_never_calls(self):
+        fv = self.on_path("v1", guardrails=GUARDRAILS)
+        self.assertEqual(vault.guardrails(self.tmp, ["src/a.py"]), "")
+        self.assertIsNone(vault.guardrails_json(self.tmp, ["src/a.py"]))
+        self.assertIsNone(vault.vault_schema(self.tmp))
+        self.assertFalse([c for c in fv.calls() if c[0] == "guardrails"])
+
+    def test_contract_2_bullets_and_json(self):
+        fv = self.on_path("v2", guardrails=GUARDRAILS)
+        self.assertEqual(vault.discover().contract, 2)
+        text = vault.guardrails(self.tmp, ["src/a.py"], 900)
+        self.assertEqual(text.splitlines(), [
+            "- MUST [[p/conventions/log]] — use the logger (scope: src/**)",
+            "- MUST [[p/architecture/constraints]] — C-1: no network",
+            "- ADR [[p/architecture/adr/adr-0001]] — use sqlite"])
+        call = [c for c in fv.calls() if c[0] == "guardrails"][0]
+        self.assertEqual(call[call.index("--budget") + 1], "900")
+        self.assertEqual(call[call.index("--paths") + 1:], ["src/a.py"])
+        self.assertEqual(vault.guardrails_json(self.tmp, ["src/a.py"])["adrs"][0]["link"], "p/architecture/adr/adr-0001")
+        self.assertEqual(vault.vault_schema(self.tmp), 2)
+
+    def test_vault_schema_probes_with_one_unmatched_path(self):
+        fv = self.on_path("v2", guardrails=GUARDRAILS)
+        vault.vault_schema(self.tmp)
+        call = [c for c in fv.calls() if c[0] == "guardrails"][-1]
+        self.assertEqual(call[call.index("--paths") + 1:], [vault.SCHEMA_PROBE_PATH])
+        self.assertEqual(call[call.index("--budget") + 1], "1")
+
+    def test_uninitialized_vault_prints_nothing(self):
+        self.on_path("v2")
+        self.assertEqual(vault.guardrails(self.tmp, ["a.py"]), "")
+        self.assertIsNone(vault.vault_schema(self.tmp))
+
+    def test_schema_1_vault_has_no_guardrails(self):
+        self.on_path("v2", guardrails=GUARDRAILS, vault_schema=1)
+        self.assertEqual(vault.guardrails(self.tmp, ["a.py"]), "")
+        self.assertEqual(vault.vault_schema(self.tmp), 1)
+
+    def test_no_paths_no_call(self):
+        fv = self.on_path("v2", guardrails=GUARDRAILS)
+        self.assertEqual(vault.guardrails(self.tmp, []), "")
+        self.assertEqual(fv.calls(), [])
+
+
 class TestCalls(VaultCase):
     def setUp(self):
         super().setUp()

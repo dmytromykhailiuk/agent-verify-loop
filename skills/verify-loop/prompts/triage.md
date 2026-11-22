@@ -50,6 +50,14 @@ confidence. You do not review or test the change. Pick the cheapest plan that st
 
 {{auth_status}}
 
+<!-- if vault_guardrails -->
+## Vault guardrails the diff touches (MUST conventions and accepted ADRs)
+
+{{vault_guardrails}}
+
+The reviewer must check these: choose at least tier standard for the review, never a lighter plan.
+
+<!-- endif -->
 ## Previous plan (re-triage only)
 
 {{previous_plan}}

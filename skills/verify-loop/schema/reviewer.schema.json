@@ -153,6 +153,10 @@
             "type": "string",
             "maxLength": 500
           },
+          "guardrail_ref": {
+            "type": "string",
+            "maxLength": 200
+          },
           "command": {
             "type": "string",
             "maxLength": 500

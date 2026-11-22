@@ -16,15 +16,19 @@ The retro is written by the agent-vault `vault-keeper`. Without agent-vault ther
 shows `agent-vault: not found (optional)`, `retro-plan` prints `retro: light only (no agent-vault)` and
 `retro-prep` says so. Then relay that line and stop; the metrics ledger is still updated.
 
-## `--proposals` — review pending harness/repo change proposals
+## `--proposals` — review pending change proposals (harness, repo and vault: ADRs, conventions, SAD)
 Only when agent-vault is installed (`$VL doctor` shows its path). `$V` is the CLI path from that line (or from
 `retro-plan`'s `proposals:` line).
 1. `$V lessons --proposals`. Nothing printed → say there are no open proposals and stop.
 2. For each proposal: read the lesson note's `## Proposed change` (through the vault skill / `vault-keeper`, not by
    opening the vault yourself), then ask the user (Claude Code: AskUserQuestion, header `Proposal`): **Apply** /
    **Reject** / **Later**, with the target path and a one-line summary of the diff in the question.
-3. Apply → make the edit yourself with the normal tools (the user sees the permission prompts), then
-   `$V proposal accept <note>`. Reject → `$V proposal reject <note>`. Later → leave it.
+3. Apply → for harness/repo proposals make the edit yourself with the normal tools (the user sees the permission
+   prompts), then `$V proposal accept <note>`. For vault-internal kinds (`adr-new`, `convention-new`,
+   `convention-change`, `sad-change`) Apply is just `$V proposal accept <note>`; the vault applies it. Exit 3 with
+   `needs-rebase: …` (the target note changed since the proposal): dispatch the vault skill's `proposal-rebase` op
+   (the keeper rebases the proposal and returns a diff), show the user that diff, and run `accept` again only after
+   they confirm. Reject → `$V proposal reject <note>`. Later → leave it.
 4. Never apply a proposal to harness files (CLAUDE.md, AGENTS.md, skills, agents, hooks, settings, Codex config) or a
    repo's `.agent-verify-loop.json` without the user's explicit Apply.
 

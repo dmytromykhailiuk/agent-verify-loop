@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-MODULES = ("admin", "hooks", "loop", "metrics", "qatools", "setup")
+MODULES = ("admin", "hooks", "loop", "metrics", "qatools", "setup", "vaultsync")
 PLATFORM_FLAG = "--platform"
 
 

@@ -1,4 +1,4 @@
-"""Fake `vault` CLIs for tests: agent-vault v1, a pre-contract legacy install and look-alikes (HashiCorp vault)."""
+"""Fake `vault` CLIs for tests: agent-vault v1 and v2 (guardrails, vault schema), a pre-contract legacy install and look-alikes (HashiCorp vault)."""
 from __future__ import annotations
 
 import json
@@ -20,6 +20,9 @@ if cmd == "version":
     if mode == "v1":
         print(json.dumps({{"name": "agent-vault", "version": cfg.get("v", "1.4.0"), "contract": 1,
                            "skill_dir": os.path.dirname(here), "cli": os.path.join(here, "vault")}}))
+    elif mode == "v2":
+        print(json.dumps({{"name": "agent-vault", "version": cfg.get("v", "0.3.0"), "contract": 2, "contracts": [1, 2],
+                           "schema": 2, "skill_dir": os.path.dirname(here), "cli": os.path.join(here, "vault")}}))
     elif mode == "foreign-json":
         print(json.dumps({{"name": "vault", "version": "1.15.0"}}))
     elif mode == "text":
@@ -47,6 +50,13 @@ elif cmd == "covering":
         else:
             for r in rows:
                 print("- [[" + r["link"] + "]] " + r["summary"])
+elif cmd == "guardrails":
+    g = cfg.get("guardrails")
+    if g is not None:
+        data = {{"contract": 2, "schema": cfg.get("vault_schema", 2), "conventions": [], "architecture": [],
+                 "adrs": []}}
+        data.update(g)
+        print(json.dumps(data))
 elif cmd == "resolve":
     print(json.dumps({{"vault_root": cfg.get("vroot", "/v") + "/" + (opt("--project") or "p")}}))
 """

@@ -14,6 +14,7 @@ import fakevault  # noqa: E402
 from helpers import SKILL, VL, HermeticCase  # noqa: E402
 
 from vlooplib import prompts  # noqa: E402
+from vlooplib.integrations import vault  # noqa: E402
 
 LESSON = {"link": "p/lessons/a", "title": "A", "rule": "Run the tests before saying done", "occurrences": 3}
 NOTE = {"link": "p/modules/a", "title": "Module A", "summary": "what module a does", "type": "module", "stale": False}
@@ -99,6 +100,27 @@ class TestRoleTasks(RenderCase):
             self.assertNotIn("<!--", text)
         audiences = {c[c.index("--audience") + 1] for c in fv.calls() if c[0] == "lessons"}
         self.assertEqual(audiences, {"reviewer", "qa"})
+
+    def test_budget_zero_is_passed_through_as_unlimited(self):
+        fv = self.install_vault(version="v2", guardrails={})
+        for budget, want in ((0, "0"), (None, "1800"), (500, "500")):
+            vcfg = {} if budget is None else {"guardrails_budget": budget}
+            prompts.render_role("reviewer", run_dir=self.run_dir, ctx=self.ctx, attempt=1, plan=self.plan,
+                                cfg={"vault": vcfg}, project={})
+            call = [c for c in fv.calls() if c[0] == "guardrails"][-1]
+            self.assertEqual(call[call.index("--budget") + 1], want)
+
+    def test_docs_scoped_guardrail_paths_reach_the_reviewer(self):
+        (self.att / "diff.numstat.json").write_text(json.dumps({
+            "rows": [{"path": "src/a.py", "flags": ["source"]}, {"path": "README.md", "flags": ["docs"]}],
+            "source_files": ["src/a.py"]}))
+        fv = self.install_vault(version="v2", guardrails={"conventions": [{
+            "link": "toy/conventions/docs", "title": "Docs", "kind": "convention", "level": "must",
+            "rule": "keep README current", "scope_match": ["*.md"], "status": "active"}]})
+        text = self.render("reviewer")
+        self.assertIn("keep README current", text)
+        call = [c for c in fv.calls() if c[0] == "guardrails"][-1]
+        self.assertEqual(call[call.index("--paths") + 1:], ["src/a.py", "README.md"])
 
     def test_vault_without_lessons_drops_only_that_block(self):
         self.install_vault(lessons=[], covering=[NOTE])
@@ -235,3 +257,48 @@ class TestSpecialistTasks(RenderCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGuardrailsBlock(RenderCase):
+    GUARD = {"conventions": [{"link": "toy/conventions/log", "title": "Log", "kind": "convention", "level": "must",
+                              "rule": "use the logger", "scope_match": ["src/**"], "status": "active"}],
+             "architecture": [], "adrs": []}
+
+    def test_must_hint_skips_inferred(self):
+        from vlooplib import prompts
+
+        g = {"conventions": [dict(self.GUARD["conventions"][0]),
+                             dict(self.GUARD["conventions"][0], link="toy/conventions/guess", status="inferred")],
+             "architecture": [], "adrs": []}
+        self.install_vault(version="v2", guardrails=g)
+        text = prompts.must_guardrails(str(self.repo), ["src/a.py"])
+        self.assertIn("toy/conventions/log", text)
+        self.assertNotIn("toy/conventions/guess", text)
+
+    def test_block_filled_for_reviewer_and_specialist_and_json_saved(self):
+        self.install_vault(version="v2", guardrails=self.GUARD)
+        self.plan["roles"]["security"] = {"mode": "full", "tier": "standard", "model": "sonnet", "timeout_s": 900}
+        for role in ("reviewer", "security"):
+            text = self.render(role)
+            self.assertIn("- MUST [[toy/conventions/log]] — use the logger (scope: src/**)", text)
+            self.assertIn("SHOULD lines and", text)
+        saved = json.loads((self.att / "guardrails.json").read_text())
+        self.assertEqual(saved["conventions"][0]["link"], "toy/conventions/log")
+        self.assertNotIn("Project guardrails", self.render("qa"))
+
+    def test_block_dropped_without_vault_contract_1_or_schema_1(self):
+        self.assertNotIn("Project guardrails", self.render("reviewer"))
+        for kw in ({"version": "v1", "guardrails": self.GUARD}, {"version": "v2", "guardrails": self.GUARD,
+                                                                   "vault_schema": 1}, {"version": "v2"}):
+            vault.reset_cache()
+            self.install_vault(**kw)
+            self.assertNotIn("Project guardrails", self.render("reviewer"))
+            self.assertFalse((self.att / "guardrails.json").exists())
+
+    def test_stale_json_removed_when_empty(self):
+        fv = self.install_vault(version="v2", guardrails=self.GUARD)
+        self.render("reviewer")
+        self.assertTrue((self.att / "guardrails.json").exists())
+        fv.configure(guardrails=None)
+        self.render("reviewer")
+        self.assertFalse((self.att / "guardrails.json").exists())

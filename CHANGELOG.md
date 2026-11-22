@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 — 2026-11-21
+
+- Vault guardrails in review (agent-vault contract 2): reviewer and specialist tasks carry the conventions, accepted
+  ADRs and C-/P- architecture items for the changed paths. MUST / ADR / C-P violations block as `convention`
+  findings (one guardrail `[[link]]` is proof; an ADR needs a quoted Decision sentence); SHOULD, proposed and
+  inferred items stay suggestions. New optional `guardrail_ref` in the reviewer schema; findings that cite a should
+  convention or a link missing from `attempt-N/guardrails.json` are downgraded. Triage keeps the review at standard
+  or deeper when a MUST scope is touched.
+- `vloop sync-prep --run <id>`: after a pass writes `vault-sync/task.md` for the keeper's `sync` op (facts updated
+  directly; ADR/convention/SAD changes as proposals) and prints a `next:` line; merged into the retro task when the
+  retro is full. Config `vault.guardrails_budget` (1800) and `vault.sync_after_pass` (true).
+- `verify-retro --proposals` applies vault-internal proposals with `vault proposal accept` and handles `needs-rebase`
+  through the vault's `proposal-rebase` op; `retro-plan` lists pending proposals by kind; `vloop doctor` shows the
+  agent-vault contract and the vault schema.
+- With agent-vault contract 1 nothing changes: no guardrails block, no sync-prep.
+
 ## 0.3.0 — 2026-11-15
 
 - Smarter triage (sonnet/medium, up to 10 turns): picks the cheapest QA scope that still exercises the criteria,

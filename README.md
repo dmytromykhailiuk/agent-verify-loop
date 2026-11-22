@@ -221,15 +221,27 @@ agent-cost is detected and its contract.
 ## Integration with agent-vault
 
 [agent-vault](https://github.com/dmytromykhailiuk/agent-vault) is optional. Both CLIs answer `version --json` with a `contract`
-number (currently 1) so each can check the other.
+number so each can check the other (guardrails and vault sync need contract 2 and a schema-2 vault).
 
 - **With it:** reviewer and QA task files carry vault notes covering the changed code and lessons from past retros;
   `retro-plan` can run a full retro through the `vault-keeper` agent that writes a retro note, deduplicated lessons
   and harness/repo change *proposals* (never applied without your explicit Apply).
+- **Guardrails (contract 2):** the reviewer and specialist task files list the vault's conventions, accepted ADRs and
+  architecture constraints/principles (C-n / P-n) for the changed paths (`vault.guardrails_budget`, default 1800
+  chars; the JSON is kept in `attempt-N/guardrails.json`). Violating a MUST convention, an accepted ADR (with a
+  quoted Decision sentence) or a C-/P- item blocks as a `convention` finding; SHOULD, proposed and inferred items are
+  suggestions. A finding whose `guardrail_ref` is not in `guardrails.json`, or that points at a should-level
+  convention, is downgraded. Triage sets the review tier to at least standard when the diff touches a MUST scope.
+- **Vault sync after a pass:** `vloop sync-prep --run <id>` writes `vault-sync/task.md` (diff, brief, judge summary,
+  covering notes, guardrails) for the keeper's `sync` op and prints the `next:` line; with a full retro, `retro-plan` puts the sync
+  into the retro task itself (one keeper); `sync-prep` never rewrites an existing retro task. Facts are updated directly; ADRs, conventions and SAD changes arrive as
+  proposals that `/verify-retro --proposals` applies with `vault proposal accept` (`needs-rebase` goes through the
+  vault's `proposal-rebase` op first). Off with `"vault": {"sync_after_pass": false}`; skipped with a one-line reason
+  on a schema-1 vault (`/vault migrate`) or without a vault. `vloop doctor` shows the contract and the vault schema.
 - **Discovery:** `AGENT_VAULT_CLI` / `VERIFY_VAULT_CLI`, then `vault` on `PATH`, then the Claude/Codex plugin caches and
   the skill dirs. A candidate counts only if `vault version --json` names `agent-vault`, so HashiCorp's `vault` is
   never used.
-- **Without it:** nothing breaks. Lessons and notes are empty, the task files simply lack those sections, and the
+- **Without it (or with agent-vault contract 1):** nothing breaks. No guardrails block and no sync-prep; Lessons and notes are empty, the task files simply lack those sections, and the
   retro is "light only (no agent-vault)": metrics and the ledger are still updated.
 
 ## Migrating from a hand-installed `~/.claude/skills/verify-loop`

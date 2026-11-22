@@ -53,5 +53,6 @@
                  "file_paths": "absolute"},
   "auth": {"max_age_days": 25},
   "lessons_limit": 5,
+  "vault": {"guardrails_budget": 1800, "sync_after_pass": true},
   "gc_days": 14
 }

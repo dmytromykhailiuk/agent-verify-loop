@@ -596,6 +596,30 @@ def _scope_homes(agent: str, repo_root) -> list[tuple[str, Path]]:
     return homes
 
 
+def _vault_schema(info, repo) -> int | None:
+    from .integrations import vault
+
+    if info is None or not repo:
+        return None
+    try:
+        return vault.vault_schema(repo)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _vault_line(r: dict) -> str:
+    if not r["agent_vault"]:
+        return "agent-vault: not found (optional)"
+    contract = r.get("agent_vault_contract")
+    schema = r.get("vault_schema")
+    line = f"agent-vault: {_tilde(r['agent_vault'])} · contract {contract if contract is not None else '?'}"
+    if (contract or 0) < 2:
+        return line + " (guardrails and vault sync need 2)"
+    if schema is None:
+        return line + " · no vault for this repo"
+    return line + f" · vault schema {schema}" + (" (needs migration: /vault migrate)" if schema < 2 else "")
+
+
 def diagnose(args) -> dict:
     from . import config, qatools, transports
     from .integrations import agentcost, vault
@@ -635,6 +659,8 @@ def diagnose(args) -> dict:
                    "gate_mode": mode, "gate_mode_source": mode_source},
         "transport": transport,
         "agent_vault": str(info.cli) if info else None,
+        "agent_vault_contract": info.contract if info else None,
+        "vault_schema": _vault_schema(info, repo),
         "agent_cost": {**cost_info.to_dict(), "status": "ok"} if cost_info else {"status": cost_why},
         "cost_source": config.load(repo).get("cost_source", "auto"),
         "platforms": {"claude": paths.claude_home().is_dir() or bool(shutil.which("claude")),
@@ -719,7 +745,7 @@ def render_report(r: dict) -> str:
            f"Config:     {_tilde(r['config']['path'])}" + ("" if r["config"]["exists"] else "  (none; defaults)")
            + f" · gate mode: {r['config']['gate_mode']} (from {r['config']['gate_mode_source']})",
            f"Transport:  {r['transport']}",
-           f"agent-vault: {_tilde(r['agent_vault']) if r['agent_vault'] else 'not found (optional)'}",
+           _vault_line(r),
            f"agent-cost: {_agent_cost_line(r.get('agent_cost') or {}, r.get('cost_source'))}",
            "Platforms:  " + ", ".join(f"{p} ({'detected' if ok else 'not detected'})"
                                        for p, ok in r["platforms"].items())]

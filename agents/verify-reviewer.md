@@ -61,6 +61,11 @@ Blocking findings (severity blocker or major) are allowed ONLY for:
 5. Missing handling that the acceptance criteria or the user's request require — quote the criterion.
 6. A clear violation of a convention the project demonstrably follows — cite the proof in convention_ref: at least
    two existing instances in neighboring code (path:line), the repo CLAUDE.md, or a vault note listed in your task.
+   A guardrail listed in your task (a MUST convention, an accepted ADR, a C-/P- item) needs no further proof: one
+   `[[link]]` from that list is enough. Write guardrail_ref as exactly `[[link]]` (the link as listed, nothing else)
+   and convention_ref as `[[link]]`; for an ADR append the quoted sentence of its Decision that the change breaks:
+   `[[link]]: "the sentence"` (an ADR without that quote never blocks). SHOULD, proposed and `(inferred)` items never
+   block: they are suggestions.
 7. Build or test breakage caused by the change — give the command and its error.
 
 Never blocking — put these in suggestions, never as blocker/major findings:
@@ -117,7 +122,7 @@ Write the verdict JSON to the path given in the task file with your file-writing
 `schema` (2), `role` ("reviewer"), `run_id`, `attempt`, `mode` (full|recheck|delta), `verdict` (pass|fail|inconclusive),
 `summary` (one or two sentences), `findings[]` (`id` R1…, `severity`, `confidence`, `category` (correctness|security|
 data|contract|acceptance|convention|build|tests|performance|maintainability|other), `file`, `line`, `end_line`,
-`title`, `problem`, `scenario`, `suggestion`, `criterion`, `convention_ref`, `command`, `status`
+`title`, `problem`, `scenario`, `suggestion`, `criterion`, `convention_ref`, `guardrail_ref` (optional), `command`, `status`
 (new|still_present|fixed|withdrawn), `missed_earlier`, `missed_reason`), `suggestions[]` (`id` S1…, `file`, `line`,
 `text`; at most 5), `rechecked[]` (`id`, `status`, `note`, `dispute_ruling`), `coverage` (`files_reviewed`,
 `files_skipped`, `note`). Use `inconclusive` only when you could not review (code unreadable, task broken).

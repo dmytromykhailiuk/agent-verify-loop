@@ -1,4 +1,4 @@
-"""agent-vault integration (contract 1): discovering the vault CLI and the calls vloop makes to it.
+"""agent-vault integration (contracts 1 and 2): discovering the vault CLI and the calls vloop makes to it.
 
 Every call degrades to "no vault": empty lessons, no notes, no root. Nothing here raises for a missing vault.
 """
@@ -14,6 +14,8 @@ from .. import paths, util
 
 NAME = "agent-vault"
 CONTRACT = 1
+GUARDRAILS_CONTRACT = 2
+GUARDRAILS_SCHEMA = 2
 CLI_ENV = ("VERIFY_VAULT_CLI", "AGENT_VAULT_CLI")
 VAULT_DIR_ENV = ("AGENT_VAULT_DIR", "CLAUDE_VAULT_DIR")
 DEFAULT_VAULT_DIR = "~/claude-vault"
@@ -205,6 +207,67 @@ def covering_notes(cwd: str | Path, paths_: list[str], limit: int = 8) -> list[d
     if not paths_:
         return []
     return _json_list(["covering", "--cwd", str(cwd), "--format", "json", "--limit", str(limit), *paths_[:12]])
+
+
+def supports_guardrails() -> bool:
+    found = discover()
+    return bool(found and (found.contract or 0) >= GUARDRAILS_CONTRACT)
+
+
+def guardrails_json(cwd: str | Path, paths_: list[str], budget: int = 1800) -> dict | None:
+    """`vault guardrails --format json` for the paths; None for contract 1, an error, a timeout, an uninitialized
+    vault (no output), a vault schema below 2 or an answer without guardrails."""
+    if not paths_ or not supports_guardrails():
+        return None
+    rc, out = run(["guardrails", "--cwd", str(cwd), "--format", "json", "--budget", str(max(0, int(budget))),
+                   "--paths", *paths_[:40]])
+    if rc != 0 or not out.strip():
+        return None
+    try:
+        data = json.loads(out)
+        schema = int(data.get("schema") or 1)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if schema < GUARDRAILS_SCHEMA:
+        return None
+    for key in ("conventions", "architecture", "adrs"):
+        data[key] = [i for i in data.get(key) or [] if isinstance(i, dict) and i.get("link")]
+    return data
+
+
+SCHEMA_PROBE_PATH = ".vloop-schema-probe/no-scope-matches-this"
+
+
+def vault_schema(cwd: str | Path) -> int | None:
+    """Schema of the repo's vault as `vault guardrails --format json` reports it; None without a vault or contract 2."""
+    if not supports_guardrails():
+        return None
+    rc, out = run(["guardrails", "--cwd", str(cwd), "--format", "json", "--budget", "1", "--paths", SCHEMA_PROBE_PATH])
+    if rc != 0 or not out.strip():
+        return None
+    try:
+        return int(json.loads(out).get("schema"))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def guardrail_bullet(item: dict) -> str:
+    label = "ADR" if item.get("kind") == "adr" else str(item.get("level") or "must").upper()
+    scope = item.get("scope_match") or []
+    tail = f" (scope: {', '.join(scope)})" if scope else ""
+    if item.get("status") == "inferred":
+        tail += " (inferred)"
+    return f"- {label} [[{item['link']}]] — {item.get('rule') or ''}{tail}"
+
+
+def guardrail_bullets(data: dict | None) -> str:
+    if not data:
+        return ""
+    return "\n".join(guardrail_bullet(i) for key in ("conventions", "architecture", "adrs") for i in data.get(key) or [])
+
+
+def guardrails(cwd: str | Path, paths_: list[str], budget: int = 1800) -> str:
+    return guardrail_bullets(guardrails_json(cwd, paths_, budget))
 
 
 def vault_root(cwd: str | Path, project: str | None = None) -> Path | None:

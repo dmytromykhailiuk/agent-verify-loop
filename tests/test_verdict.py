@@ -388,6 +388,83 @@ class TestReviewerRules(Base):
         f, _ = self.one(category="convention", convention_ref="CLAUDE.md: use the logger")
         self.assertTrue(f["blocking"])
 
+    def guardrails(self, *items):
+        a = self.run / "attempt-1"
+        a.mkdir(exist_ok=True)
+        (a / "guardrails.json").write_text(json.dumps({"conventions": [i for i in items if i["kind"] == "convention"],
+                                                        "architecture": [], "adrs": [i for i in items if i["kind"] == "adr"]}))
+
+    MUST = {"link": "p/conventions/logger", "kind": "convention", "level": "must", "rule": "use the logger",
+            "title": "Logger", "scope_match": [], "status": "active"}
+    SHOULD = {"link": "p/conventions/naming", "kind": "convention", "level": "should", "rule": "name well",
+              "title": "Naming", "scope_match": [], "status": "active"}
+
+    def test_guardrail_must_blocks(self):
+        self.guardrails(self.MUST, self.SHOULD)
+        f, _ = self.one(category="convention", convention_ref="[[p/conventions/logger]]",
+                        guardrail_ref="p/conventions/logger")
+        self.assertTrue(f["blocking"])
+
+    def test_guardrail_should_downgraded(self):
+        self.guardrails(self.MUST, self.SHOULD)
+        f, _ = self.one(category="convention", convention_ref="[[p/conventions/naming]]",
+                        guardrail_ref="p/conventions/naming")
+        self.assertDown(f, "p/conventions/naming is a should-level convention (advisory)")
+        f, _ = self.one(category="convention", convention_ref="[[p/conventions/naming]]")
+        self.assertDown(f, "p/conventions/naming is a should-level convention (advisory)")
+
+    def test_guardrail_inferred_downgraded(self):
+        inferred = dict(self.MUST, link="p/conventions/guess", status="inferred")
+        adr = {"link": "p/adrs/P-1", "kind": "adr", "rule": "x", "title": "P", "status": "inferred"}
+        self.guardrails(inferred, adr)
+        f, _ = self.one(category="convention", convention_ref="[[p/conventions/guess]]",
+                        guardrail_ref="p/conventions/guess")
+        self.assertDown(f, "p/conventions/guess is an inferred guardrail (advisory)")
+        f, _ = self.one(category="convention", convention_ref="x", guardrail_ref="p/adrs/P-1")
+        self.assertDown(f, "p/adrs/P-1 is an inferred guardrail (advisory)")
+
+    def test_guardrail_unknown_ref_downgraded(self):
+        self.guardrails(self.MUST)
+        f, _ = self.one(category="convention", convention_ref="CLAUDE.md: use the logger", guardrail_ref="p/x/nope")
+        self.assertDown(f, "unknown guardrail p/x/nope: not in this run's guardrails.json")
+
+    ADR = {"link": "architecture/adr/adr-0001-repository-layer", "kind": "adr", "rule": "handlers never use DbClient",
+           "title": "Repository layer", "status": "accepted"}
+
+    def test_guardrail_ref_with_link_and_quote_blocks(self):
+        self.guardrails(self.ADR)
+        ref = '[[architecture/adr/adr-0001-repository-layer]]: "handlers never use DbClient"'
+        f, _ = self.one(category="convention", convention_ref=ref, guardrail_ref=ref)
+        self.assertTrue(f["blocking"])
+        self.assertIsNone(f["downgrade_reason"])
+
+    def test_guardrail_ref_alias_heading_and_spaces(self):
+        self.guardrails(self.MUST)
+        for ref in ("[[p/conventions/logger|Logger]]", "[[p/conventions/logger#Rule]] \"use the logger\"",
+                    "  [[ p/conventions/logger ]]  ", "p/conventions/logger: use the logger", "p/conventions/logger"):
+            f, _ = self.one(category="convention", convention_ref="[[p/conventions/logger]]", guardrail_ref=ref)
+            self.assertTrue(f["blocking"], ref)
+
+    def test_guardrail_ref_with_quote_still_downgrades_should_and_unknown(self):
+        self.guardrails(self.SHOULD)
+        f, _ = self.one(category="convention", convention_ref="x",
+                        guardrail_ref='[[p/conventions/naming]]: "name well"')
+        self.assertDown(f, "p/conventions/naming is a should-level convention (advisory)")
+        f, _ = self.one(category="convention", convention_ref="x", guardrail_ref='[[p/x/nope]]: "quote"')
+        self.assertDown(f, "unknown guardrail p/x/nope: not in this run's guardrails.json")
+
+    def test_several_refs_any_blocking_guardrail_wins(self):
+        self.guardrails(self.MUST, self.SHOULD)
+        f, _ = self.one(category="convention", convention_ref="[[p/conventions/naming]] [[p/conventions/logger]]",
+                        guardrail_ref="p/conventions/naming")
+        self.assertTrue(f["blocking"])
+        f, _ = self.one(category="convention", convention_ref="[[p/conventions/logger]]", guardrail_ref="p/x/nope")
+        self.assertTrue(f["blocking"])
+
+    def test_guardrail_ref_without_guardrails_file_downgraded(self):
+        f, _ = self.one(category="convention", convention_ref="CLAUDE.md: use the logger", guardrail_ref="p/x/nope")
+        self.assertFalse(f["blocking"])
+
     def test_rule8_acceptance(self):
         f, _ = self.one(category="acceptance")
         self.assertDown(f, "acceptance finding without the criterion")

@@ -13,6 +13,11 @@ Blocking findings (severity blocker or major) are allowed ONLY for:
 5. Missing handling that the acceptance criteria or the user's request require — quote the criterion.
 6. A clear violation of a convention the project demonstrably follows — cite the proof in convention_ref: at least
    two existing instances in neighboring code (path:line), the repo CLAUDE.md, or a vault note listed in your task.
+   A guardrail listed in your task (a MUST convention, an accepted ADR, a C-/P- item) needs no further proof: one
+   `[[link]]` from that list is enough. Write guardrail_ref as exactly `[[link]]` (the link as listed, nothing else)
+   and convention_ref as `[[link]]`; for an ADR append the quoted sentence of its Decision that the change breaks:
+   `[[link]]: "the sentence"` (an ADR without that quote never blocks). SHOULD, proposed and `(inferred)` items never
+   block: they are suggestions.
 7. Build or test breakage caused by the change — give the command and its error.
 
 Never blocking — put these in suggestions, never as blocker/major findings:

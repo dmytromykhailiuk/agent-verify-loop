@@ -293,7 +293,7 @@ def _fix(obj: dict, key: str, expected, warnings: list[str]) -> None:
 
 
 REVIEW_FINDING_DEFAULTS = {"file": "", "line": None, "end_line": None, "scenario": "", "suggestion": "",
-                           "criterion": "", "convention_ref": "", "command": "", "status": "new",
+                           "criterion": "", "convention_ref": "", "guardrail_ref": "", "command": "", "status": "new",
                            "missed_earlier": False, "missed_reason": ""}
 SPECIALIST_FINDING_DEFAULTS = {"evidence_ref": "", "measurement": "", "wcag": ""}
 QA_CHECK_DEFAULTS = {"evidence": [], "notes": "", "need": None, "logged_in": False}
@@ -351,8 +351,8 @@ def _norm_reviewer(o: dict, warnings: list[str], role: str = "reviewer") -> None
                 _defaults(f, SPECIALIST_FINDING_DEFAULTS)
             for key in ("line", "end_line"):
                 _fix_line(f, key, f"findings[{i}]", warnings)
-            for key in ("file", "scenario", "suggestion", "criterion", "convention_ref", "command", "missed_reason",
-                        "evidence_ref", "measurement", "wcag"):
+            for key in ("file", "scenario", "suggestion", "criterion", "convention_ref", "guardrail_ref", "command",
+                        "missed_reason", "evidence_ref", "measurement", "wcag"):
                 if key in f and f.get(key) is None:
                     f[key] = ""
         _renumber(findings, PREFIX[role], "findings", warnings)
@@ -676,6 +676,63 @@ def _advisory_rules(f: dict, env: dict) -> str | None:
     return ADVISORY_REASON
 
 
+_WIKILINK = re.compile(r"\[\[([^\]]*)\]\]")
+_BARE_REF = re.compile(r"[^\s\"'`“”‘’]+")
+
+
+def _link_key(text: str) -> str:
+    return text.split("|")[0].split("#")[0].strip()
+
+
+def _wikilink_keys(text: str) -> list[str]:
+    return [k for k in (_link_key(m) for m in _WIKILINK.findall(text)) if k]
+
+
+def _guardrail_ref_keys(text: str) -> list[str]:
+    links = _wikilink_keys(text)
+    if links:
+        return links
+    m = _BARE_REF.search(text)
+    return [_link_key(m.group(0).rstrip(":,;.)"))] if m else []
+
+
+def _advisory_guardrail(item: dict, key: str) -> str | None:
+    if item.get("status") == "inferred":
+        return f"{key} is an inferred guardrail (advisory)"
+    if item.get("kind") == "convention" and item.get("level") == "should":
+        return f"{key} is a should-level convention (advisory)"
+    return None
+
+
+def _guardrail_reason(f: dict, env: dict) -> str | None:
+    known = env.get("guardrails") or {}
+    declared = _guardrail_ref_keys(f.get("guardrail_ref") or "")
+    refs = declared + _wikilink_keys(f.get("convention_ref") or "")
+    advisory = None
+    for r in refs:
+        item = known.get(r)
+        if not item:
+            continue
+        reason = _advisory_guardrail(item, r)
+        if not reason:
+            return None
+        advisory = advisory or reason
+    if advisory:
+        return advisory
+    unknown = [r for r in declared if r not in known]
+    if unknown:
+        return f"unknown guardrail {unknown[0]}: not in this run's guardrails.json"
+    return None
+
+
+def _load_guardrails(run_dir: Path, att: int) -> dict:
+    data = _read_json(run_dir / f"attempt-{att}" / "guardrails.json")
+    if not isinstance(data, dict):
+        return {}
+    return {i["link"]: i for key in ("conventions", "architecture", "adrs") for i in data.get(key) or []
+            if isinstance(i, dict) and i.get("link")}
+
+
 def _review_rules(f: dict, env: dict) -> str | None:
     cat = f.get("category")
     if cat not in REVIEW_BLOCKING_CATEGORIES:
@@ -693,7 +750,7 @@ def _review_rules(f: dict, env: dict) -> str | None:
         return "convention finding without proof (convention_ref)"
     if cat == "acceptance" and not (f.get("criterion") or "").strip():
         return "acceptance finding without the criterion"
-    return _late_reason(f, env)
+    return _guardrail_reason(f, env) or _late_reason(f, env)
 
 
 RULES = {"reviewer": _review_rules, "security": _security_rules, "perf": _advisory_rules, "ux": _advisory_rules}
@@ -1000,7 +1057,8 @@ def judge_attempt(run_dir: Path, attempt: int, *, elapsed_s: float | None = None
                                        if patch_path.is_file() else None)
         env = {"code_ref": (ctx.get("target") or {}).get("code_ref") or "worktree",
                "root": (ctx.get("repo") or {}).get("root"), "deleted": _deleted_files(run_dir, att),
-               "attempt": att, "hunks": hunks, "waived": waived, "disputes": disputes, "patch_hunks": patch_hunks}
+               "attempt": att, "hunks": hunks, "waived": waived, "disputes": disputes, "patch_hunks": patch_hunks,
+               "guardrails": _load_guardrails(run_dir, att) if role == "reviewer" else {}}
         recs, checks_by_id = _evaluate(role, v, env)
         if carried_from is not None:
             for r in recs:

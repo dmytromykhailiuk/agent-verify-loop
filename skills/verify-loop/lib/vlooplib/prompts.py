@@ -345,6 +345,26 @@ def vault_notes(repo_root: str, paths: list[str]) -> str:
     return vault.covering(repo_root, paths, 8)
 
 
+def guardrails_block(repo_root: str, paths: list[str], budget: int, att: Path) -> str:
+    target = att / "guardrails.json"
+    data = vault.guardrails_json(repo_root, paths, budget)
+    if not data:
+        target.unlink(missing_ok=True)
+        return ""
+    util.atomic_write_json(target, data)
+    return vault.guardrail_bullets(data)
+
+
+def must_guardrails(repo_root: str, paths: list[str]) -> str:
+    data = vault.guardrails_json(repo_root, paths, 0)
+    if not data:
+        return ""
+    data = {"conventions": [c for c in data["conventions"]
+                            if c.get("level") == "must" and c.get("status") != "inferred"],
+            "architecture": [], "adrs": [a for a in data["adrs"] if a.get("status") != "inferred"]}
+    return vault.guardrail_bullets(data)
+
+
 def _repo_config_text(repo_root: str) -> str:
     files = config.repo_config_files(repo_root)
     if len(files) == 1:
@@ -420,6 +440,7 @@ def render_triage(*, run_dir: Path, ctx: dict, attempt: int, summary: dict, cfg:
         "diff_excerpt": diff_excerpt(patch, summary, int(t.get("diff_excerpt_max_lines", 900)),
                                      int(t.get("diff_excerpt_max_chars", 60000))),
         "previous_plan": previous_plan, "delta_stat": delta_stat(delta) if delta else "",
+        "vault_guardrails": must_guardrails(ctx["repo"]["root"], [r["path"] for r in summary.get("rows") or []]),
     }
     text = render(_read(template_path("triage")), {**tool_values(), **values})
     util.atomic_write_text(att / "triage.input.md", text)
@@ -524,6 +545,9 @@ def render_role(role: str, *, run_dir: Path, ctx: dict, attempt: int, plan: dict
             "baseline_note": BASELINE_NOTE if tgt.get("base_kind") == "head-fallback" else "",
             "outside_files": _outside(ctx, summary),
         })
+        budget = (cfg.get("vault") or {}).get("guardrails_budget")
+        values["vault_guardrails"] = guardrails_block(
+            repo["root"], all_paths, 1800 if budget is None else int(budget), att)
         if role == "reviewer":
             values["specialist_note"] = specialist_note(specialists)
         else:

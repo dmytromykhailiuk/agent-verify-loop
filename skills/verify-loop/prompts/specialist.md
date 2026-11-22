@@ -72,6 +72,18 @@ The brief is the implementer's summary; when it conflicts with the user's reques
 {{vault_notes}}
 
 <!-- endif -->
+<!-- if vault_guardrails -->
+- Project guardrails from the vault for the changed paths (the project's own rules; do not open the vault):
+
+{{vault_guardrails}}
+
+  A violation of a MUST convention, of an accepted ADR (`ADR` lines) or of a constraint/principle (C-n / P-n) is a
+  blocking finding: category `convention`, `convention_ref` = the `[[link]]` from the line above, and
+  `guardrail_ref` = exactly that `[[link]]` (nothing else). For an ADR append the quoted sentence of its Decision that
+  the change breaks to convention_ref: `[[link]]: "the sentence"`; an ADR without that quote never blocks.
+  SHOULD lines and anything marked `(inferred)` or proposed are suggestions only, never blocking.
+
+<!-- endif -->
 <!-- if lessons -->
 - Lessons from past retros (follow them):
 

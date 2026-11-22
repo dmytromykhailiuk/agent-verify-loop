@@ -1365,20 +1365,20 @@ def render_digest(m: dict, budget: int = DIGEST_BUDGET) -> str:
 
 
 def render_task(m: dict, ctx: dict, policy: str) -> str:
-    from . import prompts
+    from . import prompts, vaultsync
 
     rd = _runs_dir() / m["run_id"]
     judges = [str(rd / f"attempt-{n}" / "judge.json") for n in _attempt_dirs(rd)
               if (rd / f"attempt-{n}" / "judge.json").is_file()]
     tpl = (paths.prompts_dir() / "retro.md").read_text(encoding="utf-8")
-    return prompts.render(tpl, {
+    return vaultsync.with_section(rd, prompts.render(tpl, {
         **prompts.tool_values(),
         "run_id": m["run_id"], "session_id": m["session_id"] or "", "platform": m.get("platform") or "claude",
         "repo_root": (ctx.get("repo") or {}).get("root") or "",
         "project_slug": m["project"], "harness_project": HARNESS_PROJECT,
         "metrics_path": str(rd / "retro" / "metrics.json"), "digest_path": str(rd / "retro" / "digest.md"),
         "judge_paths": "\n".join(f"  - {j}" for j in judges), "policy": policy,
-    })
+    }))
 
 
 def write_artifacts(m: dict, ctx: dict, policy: str, full: bool, task: bool = True) -> Path | None:
@@ -1412,7 +1412,8 @@ def _herdr_cli_at_depth0() -> str | None:
     return cli if cli and herdr.integration_ok(cli) else None
 
 
-def retro_next(run_id: str, transport_name: str | None, platform: str | None) -> str:
+def retro_next(run_id: str, transport_name: str | None, platform: str | None, task: Path | None = None,
+               description: str = "retro") -> str:
     """The line(s) telling the main agent how to run the retro of a closed run.
 
     Transport `agent` is in-session (Claude Code `Agent(...)` / a Codex custom agent); a transport that supports retro (e.g. herdr) starts it
@@ -1426,10 +1427,11 @@ def retro_next(run_id: str, transport_name: str | None, platform: str | None) ->
     ctx = util.read_json(rd / "context.json") or {}
     root = (ctx.get("repo") or {}).get("root")
     cfg = config.load(root)
-    task = rd / "retro" / "task.md"
+    standalone_task = task is not None
+    task = task or rd / "retro" / "task.md"
     model = ((cfg.get("models") or {}).get("retro") or ["sonnet"])[0]
     prompt = f"Your task file is {task}. Read it completely and follow it."
-    if transport_name and transport_name != "agent" and _spawns_retro(transport_name):
+    if not standalone_task and transport_name and transport_name != "agent" and _spawns_retro(transport_name):
         label = "Herdr" if transport_name == "herdr" else transport_name
         line = f"next ({label}, run_in_background: true): {util.vloop_cli()} spawn retro --run {run_id}"
     elif platform == "codex":
@@ -1440,10 +1442,15 @@ def retro_next(run_id: str, transport_name: str | None, platform: str | None) ->
                 f'--model {model} --cwd {shlex.quote(str(root or os.getcwd()))} --prompt "{prompt}"')
     else:
         line = (f'next (Agent tool, run_in_background: true): Agent(subagent_type="{vault.keeper_agent(platform)}", '
-                f'model="{model}", description="retro", prompt="{prompt}")')
-    pending = vault.proposals(root or os.getcwd())
+                f'model="{model}", description="{description}", prompt="{prompt}")')
+    pending = [] if standalone_task else vault.proposals(root or os.getcwd())
     if pending:
-        line += (f"\nproposals: {len(pending)} pending — review: {found.cli} lessons --proposals; "
+        kinds: dict[str, int] = {}
+        for row in pending:
+            k = str(row.get("kind") or row.get("proposal_kind") or "other")
+            kinds[k] = kinds.get(k, 0) + 1
+        by_kind = ", ".join(f"{k} {n}" for k, n in sorted(kinds.items()))
+        line += (f"\nproposals: {len(pending)} pending ({by_kind}) — review: {found.cli} lessons --proposals; "
                  f"then {found.cli} proposal accept|reject <note>")
     return line
 
@@ -1476,6 +1483,9 @@ def retro_plan(run_id: str) -> tuple[str, dict]:
     if downgraded:
         policy, reason = "light", f"{reason}; no agent-vault to write the retro"
     appended = _ran_agents(rd, ctx) and append_ledger(ledger_row(m, ctx, policy))
+    from . import vaultsync
+
+    sync_note = vaultsync.prepare_for_retro(run_id) if policy == "full" else None
     write_artifacts(m, ctx, policy, policy == "full")
     util.atomic_write_json(rd / "retro" / "plan.json", {"policy": policy, "reason": reason, "at": util.now_iso()})
     _append_event(ctx.get("session_id"), "retro_plan", repo=(ctx.get("repo") or {}).get("key"), run=run_id,
@@ -1483,6 +1493,12 @@ def retro_plan(run_id: str) -> tuple[str, dict]:
     if policy == "full":
         text = (f"retro: full — {reason} · task: {rd / 'retro' / 'task.md'}\n"
                 f"{retro_next(run_id, transport, m.get('platform'))}")
+        if "## Vault sync" in (rd / "retro" / "task.md").read_text(encoding="utf-8"):
+            text += "\nsync: included in the retro task (one keeper)"
+        elif vaultsync.standalone_issued(rd):
+            text += "\nsync: runs separately (a standalone sync task was already issued by sync-prep)"
+        elif sync_note:
+            text += f"\n{sync_note}"
     else:
         led = "ledger updated" if appended else "ledger unchanged"
         text = (f"retro: light — {reason} · {led} (≈{util.fmt_tokens(m['tokens']['total'])} tokens, "

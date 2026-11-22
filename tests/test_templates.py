@@ -22,10 +22,10 @@ COMMON = ("run_id attempt mode repo_root repo_slug branch code_ref_note run_dir 
 ALLOWED = {
     "triage": set("run_id attempt repo_slug user_prompts brief diff_stat changed_files signals project_facts "
                   "auth_status diff_excerpt previous_plan delta_stat security_files ui_spec_hints perf_hints "
-                  "calibration".split()),
-    "reviewer": set(COMMON + "review_tier baseline_note outside_files specialist_note".split()),
+                  "calibration vault_guardrails".split()),
+    "reviewer": set(COMMON + "review_tier baseline_note outside_files specialist_note vault_guardrails".split()),
     "specialist": set(COMMON + "review_tier baseline_note outside_files role charter_focus advisory_note id_prefix "
-                               "suggestion_prefix".split()),
+                               "suggestion_prefix vault_guardrails".split()),
     "qa": set(COMMON + "qa_scope qa_reason project_facts verify_json recipes app_url auth_status artifacts_dir "
                        "logs_dir browser_note".split()),
 }

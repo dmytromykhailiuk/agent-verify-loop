@@ -96,12 +96,22 @@ the same way so permission rules match. The session id comes from the environmen
    the user's words to one action plus `--note "<their words>"`. Run `$VL decide retry|waive|accept|stop --run <id>
    [--ids R1,Q2] [--note "…"]`, relay its output and continue as it says.
 
-8. **Retro** (after PASS, `decide accept` or `decide stop`): `$VL retro-plan --run <id>`.
-   - `retro: full` → launch it exactly as the `next:` line says, in the background, and finish your answer. When the
-     retro reports back, relay 2–5 lines. If the output lists pending proposals (agent-vault only), follow
-     `verify-retro` (`--proposals`): ask per proposal (Apply / Reject / Later), apply only on an explicit Apply.
+8. **Retro** (after PASS, `decide accept` or `decide stop`): `$VL retro-plan --run <id>`, then, after a pass,
+   `$VL sync-prep --run <id>` (vault sync; agent-vault contract 2, vault schema 2). Run both **before launching
+   anything**. A full retro task already contains the vault-sync section when sync is eligible (`retro-plan` prints
+   `sync: included in the retro task`); `sync-prep` never rewrites a retro task.
+   - `retro: full` → launch it exactly as the `next:` line says, in the background. When the retro reports back, relay
+     2–5 lines. If the output lists pending proposals (agent-vault only), follow `verify-retro` (`--proposals`): ask
+     per proposal (Apply / Reject / Later), apply only on an explicit Apply.
    - `retro: light` → relay the line. `light only (no agent-vault)` means no vault is installed: that is expected,
      not an error.
+   - `sync: skipped (<reason>)` → relay the line (e.g. `vault needs migration: /vault migrate`); nothing to launch.
+   - `sync: already included in the retro task` → nothing more: the retro's keeper does the sync too.
+   - `sync: vault sync ready` + a `next:` line → launch it exactly as printed, in the background,
+     alongside the retro. When the keeper reports back, relay its `Sync:` / `Facts:` lines and the
+     `Proposals awaiting approval:` lines, then follow `verify-retro` (`--proposals`) for the proposals. Skip silently
+     with an old agent-vault (contract 1: no guardrails block in the review tasks and no sync).
+   Then finish your answer.
 
 ## Launch
 

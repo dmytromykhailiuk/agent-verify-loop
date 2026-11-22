@@ -27,7 +27,7 @@ empty or only whitespace. It is kept, without the markers, when `name` has conte
 The reviewer and QA templates use this for `vault_notes` (summaries of agent-vault notes covering the changed code)
 and `lessons` (lessons from past retros). Without agent-vault both values are empty, so the task file simply has no
 vault sections. The reviewer template also wraps `specialist_note` this way: it tells the generalist reviewer which
-checklist sections to skip because a specialist runs, and is empty when none does. Blocks do not nest and have no `else`; the condition is a single placeholder name (letters, digits,
+checklist sections to skip because a specialist runs, and is empty when none does. `vault_guardrails` (reviewer and specialist, and a short MUST-only form in triage) lists the vault's conventions, accepted ADRs and C-/P- items for the changed paths; it is empty with agent-vault contract 1, a schema-1 vault or no vault. Blocks do not nest and have no `else`; the condition is a single placeholder name (letters, digits,
 `.`, `_`, `-`).
 
 The retro template fills `{{vloop}}`, `{{vault_cli}}` and `{{vault_ops_retro}}` the same way: the vault ones are empty
