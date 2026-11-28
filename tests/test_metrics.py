@@ -412,6 +412,7 @@ class TestRetroPrep(Base):
         self.assertEqual(len(runs), 1)
         ctx = json.loads((runs[0] / "context.json").read_text())
         self.assertEqual((ctx["kind"], ctx["session_id"]), ("retro", S))
+        self.assertIn("caller_session_id", ctx)
         self.assertIsNone(ctx["repo"])                                         # cwd is not a repo
         self.assertTrue(out.startswith(f"retro task: {runs[0] / 'retro' / 'task.md'}\nnext (Agent tool"))
         task = (runs[0] / "retro" / "task.md").read_text()

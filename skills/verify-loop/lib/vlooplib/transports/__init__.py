@@ -3,8 +3,9 @@
 import or by defining `TRANSPORT` (a Transport subclass or instance).
 
 Hybrid rule (`select`): the configured transport (auto → the highest-priority available one among those with
-`auto = True`, i.e. herdr inside Herdr at depth 0, else agent) runs every role, except browser QA on a transport that
-cannot attach an MCP server (`supports_browser = False`, the in-session agent), which runs headless."""
+`auto = True`, i.e. herdr inside Herdr at depth 0 or in a Verify orchestrator tab of herdr-agents integration >= 3,
+else agent) runs every role, except browser QA on a transport that cannot attach an MCP server
+(`supports_browser = False`, the in-session agent), which runs headless."""
 from __future__ import annotations
 
 import importlib.util
@@ -101,8 +102,8 @@ def for_role(ctx: dict, cfg: dict | None, role: str, plan_role: dict | None = No
 def hook_context(payload: dict | None, cfg: dict | None = None) -> HookContext:
     """Who a hook event belongs to: which session records it, is it a verifier child, is the gate off. The configured
     transport is asked first, then every other registered one by priority, because a child reports to its parent
-    whichever transport would be selected inside it (herdr is never selected at depth >= 1). The first one that
-    recognises a child session (or asks to suppress the gate) wins; otherwise the payload's own session."""
+    whichever transport would be selected inside it (herdr at depth >= 1 only in a Verify orchestrator). The first one
+    that recognises a child session (or asks to suppress the gate) wins; otherwise the payload's own session."""
     try:
         first = [configured(cfg)]
     except Exception as e:  # noqa: BLE001 - a broken extension must not break hooks

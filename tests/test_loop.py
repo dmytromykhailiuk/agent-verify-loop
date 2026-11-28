@@ -31,6 +31,7 @@ class BeginTest(h.Case):
             self.assertTrue((rd / f).exists(), f)
         ctx = self.ctx(rid)
         self.assertEqual(ctx["kind"], "loop")
+        self.assertEqual(ctx["caller_session_id"], ctx["session_id"])
         self.assertEqual(ctx["transport"], "agent")
         self.assertEqual(ctx["target"]["spec"], "session")
         self.assertEqual(ctx["attempts"][0]["prefilter"], "triage")
@@ -685,6 +686,176 @@ class RealTemplatesTest(h.Case):
         for cmd in ("begin", "brief", "spawn-wait", "collect", "record", "judge", "consent", "dispute", "decide",
                     "findings"):
             self.assertIn(cmd, p.stdout)
+
+
+
+ORCH = {"HERDR_AGENT_DEPTH": "1", "HERDR_AGENT_KIND": "verify", "HERDR_ROOT_SESSION_ID": h.SID,
+        "HERDR_PARENT_SESSION_ID": h.SID, "CLAUDE_CODE_SESSION_ID": "verify-tab-session",
+        "FAKE_HERDR_INTEGRATION": "3"}
+UX_PASS = {"schema": 2, "role": "ux", "verdict": "pass", "summary": "Matches the mockup.", "findings": [],
+           "suggestions": []}
+
+
+class VerifyOrchestratorLoopTest(h.Case):
+    """A loop run from a Verify orchestrator tab (depth 1, kind verify): root session, owner, no attempt limit,
+    mockups, Herdr transport with `--kind verifier`, the main gate waits, `decide accept` closes it."""
+    herdr = True
+
+    def setUp(self):
+        super().setUp()
+        h.os.environ["FAKE_HERDR_INTEGRATION"] = "3"
+        self.root = self.make_repo()
+        self.prompt(self.root)
+        self.code_change(self.root)
+        self.mockups = self.tmp / "artifacts" / "mockups"
+        h.write(self.mockups / "page.html", "<p>mock</p>\n")
+        h.write(self.mockups / "nested" / "dialog.html", "<dialog></dialog>\n")
+        h.write(self.mockups / ".hidden", "x\n")
+        self.main_env = {k: h.os.environ.get(k) for k in ORCH}
+        h.os.environ.update(ORCH)
+
+    def as_main(self):
+        for k, v in self.main_env.items():
+            if v is None:
+                h.os.environ.pop(k, None)
+            else:
+                h.os.environ[k] = v
+
+    def main_stop(self) -> dict | None:
+        self.as_main()
+        try:
+            out = self.hook("stop", {"session_id": h.SID, "cwd": str(self.root), "hook_event_name": "Stop",
+                                     "last_assistant_message": "Done.", "background_tasks": []})
+        finally:
+            h.os.environ.update(ORCH)
+        return json.loads(out) if out.strip() else None
+
+    def fail_attempt(self, rid, n):
+        att = self.run_dir(rid) / f"attempt-{n}"
+        (att / "reviewer.json").write_text(json.dumps(h.reviewer_fail(status="new" if n == 1 else "still_present")))
+        (att / "ux.json").write_text(json.dumps(UX_PASS))
+        return self.ok("judge", "--run", rid)
+
+    def test_root_session_owner_mockups_and_no_limit(self):
+        rid, out = self.begin(self.root, "--qa", "none", "--mockups", self.mockups)
+        ctx = self.ctx(rid)
+        refs = [str((self.mockups / "nested" / "dialog.html").resolve()), str((self.mockups / "page.html").resolve())]
+        self.assertEqual((ctx["session_id"], ctx["owner"], ctx["max_failed_attempts"], ctx["transport"]),
+                         (h.SID, "verify-orchestrator", 0, "herdr"))
+        self.assertEqual(ctx["caller_session_id"], "verify-tab-session")
+        self.assertEqual(ctx["design_refs"], refs)
+        self.assertIn("owner: verify-orchestrator · failures 0 (no limit)", out)
+        self.assertIn("design references: 2 files (ux on)", out)
+        loop = self.loop_state(self.root)["loop"]
+        self.assertEqual(loop["owner"], "verify-orchestrator")
+        self.assertIsNotNone(loop["owner_at"])
+
+        self.triage_output("checks")
+        self.brief(rid)
+        brief = (self.run_dir(rid) / "brief.md").read_text()
+        self.assertTrue(brief.startswith(self.BRIEF))
+        self.assertIn("## Design references\n" + "".join(f"- {r}\n" for r in refs), brief)
+        ux = self.plan(rid)["roles"]["ux"]
+        self.assertEqual((ux["run"], ux["source"]), (True, "design"))
+
+        self.herdr_role("reviewer", verdict=h.reviewer_fail(), result="@verdict")
+        self.ok("spawn", "reviewer", "--run", rid)
+        call = self.herdr_calls()[-1]
+        self.assertEqual(call[:4], ["run", "verify-review", "--kind", "verifier"])
+
+        (self.run_dir(rid) / "attempt-1" / "ux.json").write_text(json.dumps(UX_PASS))
+        out = self.ok("judge", "--run", rid)
+        self.assertIn("failures 1 (no limit)", out)
+        for n in (2, 3, 4):
+            self.edit(self.root, "src/a.js", f"export const try{n} = {n};\n", append=True)
+            out = self.ok("begin", "--rerun", "--run", rid, "--fix-notes", "-", stdin=f"R1: attempt {n}",
+                          cwd=self.root)
+            self.assertIn(f"attempt {n} · failures {n - 1} (no limit)", out)
+            out = self.fail_attempt(rid, n)
+        self.assertTrue(out.startswith("RESULT: FAIL"), out)
+        self.assertEqual(self.ctx(rid)["status"], "open")
+        self.assertNotIn("escalate", [e["event"] for e in self.events()])
+        ux4 = self.plan(rid, 4)["roles"]["ux"]
+        self.assertTrue(ux4["run"] or ux4["carried_from"], ux4)
+
+        self.assertIsNone(self.main_stop(), "the main gate waits for the Verify orchestrator")
+        waits = [e for e in self.events() if e["event"] == "gate_wait"]
+        self.assertEqual(waits[-1]["data"]["reason"], "external-owner")
+
+        out = self.ok("decide", "accept", "--run", rid, "--reason", "досить")
+        self.assertTrue(out.startswith("verify-loop · decision: accept · loop closed"), out)
+        self.assertEqual(self.ctx(rid)["user_notes"], ["досить"])
+        rs = self.loop_state(self.root)
+        self.assertEqual((rs["loop"]["status"], rs["loop"]["retro"]), ("accepted", "pending"))
+        self.assertIsNone(self.main_stop(), "accept closed the root session's loop; no retro block for main")
+
+    def test_explicit_max_failed_beats_the_owner_default(self):
+        rid, out = self.begin(self.root, "--qa", "none", "--max-failed", "2")
+        self.assertEqual(self.ctx(rid)["max_failed_attempts"], 2)
+        self.triage_output("checks")
+        self.brief(rid)
+        self.fail_attempt(rid, 1)
+        self.edit(self.root, "src/a.js", "export const again = 1;\n", append=True)
+        self.ok("begin", "--rerun", "--run", rid, "--fix-notes", "-", stdin="R1: x", cwd=self.root)
+        out = self.fail_attempt(rid, 2)
+        self.assertTrue(out.startswith("RESULT: ESCALATE"), out)
+
+    def test_design_refs_precedence(self):
+        from vlooplib import plan
+
+        self.assertEqual(plan._setting({}, {"ux": "off"}, "ux", True)[:2], ("off", "user"))
+        self.assertEqual(plan._setting({"specialists": {"ux": "off"}}, {}, "ux", True)[:2], ("on", "design"))
+        self.assertEqual(plan._setting({}, {}, "ux", False)[:2], ("auto", "triage"))
+        self.assertEqual(plan._setting({}, {}, "security", True)[:2], ("auto", "triage"))
+        d = {"spec": {s: {"run": s == "ux", "reason": "", "focus": [], "ui_spec": "clear"}
+                      for s in ("security", "perf", "ux")}}
+        notes: list[str] = []
+        plan._specialists(d, {}, {}, {"ui_files": 0}, notes, design=True)
+        self.assertTrue(d["spec"]["ux"]["run"], "a clear UI spec does not turn ux off when mockups are given")
+
+    def test_vloop_session_env_wins(self):
+        h.os.environ["VLOOP_SESSION"] = "explicit-session"
+        from vlooplib import admin
+
+        self.assertEqual(admin.resolve_session(), "explicit-session")
+        self.assertEqual(admin.resolve_session("flag"), "flag")
+        del h.os.environ["VLOOP_SESSION"]
+        self.assertEqual(admin.resolve_session(), h.SID)
+        h.os.environ["HERDR_AGENT_KIND"] = "implementer"
+        self.assertEqual(admin.resolve_session(), "verify-tab-session", "only the Verify orchestrator uses the root")
+
+    def test_bad_mockups_and_max_failed(self):
+        rc, _, err = self.vl("begin", "--mockups", self.tmp / "nope", cwd=self.root)
+        self.assertEqual(rc, 2)
+        self.assertIn("--mockups", err)
+        (self.tmp / "empty").mkdir()
+        rc, _, err = self.vl("begin", "--mockups", self.tmp / "empty", cwd=self.root)
+        self.assertEqual(rc, 2)
+        self.assertIn("has no files", err)
+        rc, _, err = self.vl("begin", "--max-failed", "-1", cwd=self.root)
+        self.assertEqual(rc, 2)
+        self.assertIn("--max-failed must be >= 0", err)
+        self.assertIsNone(self.loop_state(self.root)["loop"].get("run_id"), "no run was started")
+
+
+class MainLoopUnchangedTest(h.Case):
+    """Depth 0 without a kind: no owner, the configured limit, no design refs (the old flow)."""
+    herdr = True
+
+    def test_no_owner_at_depth0(self):
+        root = self.make_repo()
+        self.prompt(root)
+        self.code_change(root)
+        rid, _ = self.begin(root, "--qa", "none")
+        ctx = self.ctx(rid)
+        for k in ("owner", "max_failed_attempts", "design_refs"):
+            self.assertNotIn(k, ctx)
+        loop = self.loop_state(root)["loop"]
+        self.assertIsNone(loop["owner"])
+        h.os.environ.update({"HERDR_AGENT_DEPTH": "1", "HERDR_AGENT_KIND": "verify", "VLOOP_PLATFORM": "codex"})
+        from vlooplib.transports import herdr
+
+        self.assertFalse(herdr.verify_orchestrator(), "Codex never becomes a Verify orchestrator")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ extension that ships in the same package and is registered like any third-party 
 |---|---|---|
 | `agent` | The main session. `begin` prints `Agent(subagent_type="agent-verify-loop:verify-reviewer", …)` lines (Claude Code) or "spawn the custom agent `verify-reviewer` …" (Codex); the session spawns them and runs `vloop collect`. | Default. |
 | `headless` | `vloop spawn <role>` runs `claude -p --agent …` or `codex exec -` as a detached child process and blocks until it finishes or the role's timeout (`timeouts_s`). `vloop spawn-wait` picks a run up again after a timeout. | Browser QA always; every role with `"transport": "headless"`. It cannot run the retro (`supports_retro = False`): the retro then runs in-session. |
-| `herdr` (extension) | `vloop spawn <role>` runs `herdr-agent run …`: the verifier is a real interactive session in its own Herdr tab that closes when it finishes. | `auto` picks it when `HERDR_ENV=1`, the session is at Herdr depth 0 and `herdr-agent` is found. |
+| `herdr` (extension) | `vloop spawn <role>` runs `herdr-agent run …`: the verifier is a real interactive session in its own Herdr tab that closes when it finishes. | `auto` picks it when `HERDR_ENV=1`, `herdr-agent` is found and the session is at Herdr depth 0, or is a Verify orchestrator tab (see below). |
 
 ## Selection rule
 
@@ -107,9 +107,17 @@ The `herdr` transport (`transports/herdr.py`) is the only place that knows Herdr
 `VERIFY_HERDR_AGENT` (a path), then `HERDR_AGENT`, then `herdr-agent` on `PATH`, then the `herdr-agent` skill in the Claude
 home. Its `herdr-agent version --json` must report `integration` ≥ 1; otherwise vloop warns and uses the `agent` transport.
 
-- **Selection.** `auto` picks it inside Herdr (`HERDR_ENV=1`) at depth 0. A delegated sub-agent (Herdr depth ≥ 1)
-  falls back to `agent`, and the loop is not run there (it lists changed files for the orchestrator instead). Force it
-  with `"transport": "herdr"`.
+- **Selection.** `auto` picks it inside Herdr (`HERDR_ENV=1`) at depth 0. At Herdr depth ≥ 1 it is available only in
+  a Verify orchestrator tab of herdr-agents (`HERDR_AGENT_KIND=verify`, Claude Code) whose `herdr-agent` reports
+  integration ≥ 3; with a lower number vloop warns and uses `agent`. Any other delegated sub-agent falls back to
+  `agent`, and the loop is not run there (it lists changed files for the orchestrator instead). Force it with
+  `"transport": "herdr"`.
+- **Kinds.** With integration ≥ 3 the reviewer, QA and retro commands add `--kind verifier`, so herdr-agents' allow-list
+  lets a Verify orchestrator launch them. Older herdr-agents gets no `--kind` (it would reject the flag).
+- **Verify orchestrator.** Its loop runs on behalf of the root session (`HERDR_ROOT_SESSION_ID`, or `VLOOP_SESSION`)
+  and records `owner: "verify-orchestrator"` in the run's `context.json`; the main session's Stop gate then waits
+  (`gate_wait`, reason `external-owner`) instead of blocking, for up to `gate.external_owner_ttl_min` minutes since
+  the owner was last active. The run remembers its transport, and the retro reuses it while it is still available.
 - **Spawning.** `begin` prints one `vloop spawn <role> --run <id>` line per role that runs (`reviewer`, any specialist
   `security`/`perf`/`ux`, `qa`). Run each as its own background Bash call; the tab closes when the agent finishes.
 - **Dialogs.** A folder-trust or permission dialog in a tab makes `spawn` exit 3 with the screen snapshot. Show it to

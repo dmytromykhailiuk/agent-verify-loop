@@ -68,6 +68,10 @@ def build(role: str, *, platform: str, att_dir: Path, run_dir: Path, model: str 
     return cmd, stdin
 
 
+def caller_session(ctx: dict) -> str | None:
+    return ctx.get("caller_session_id") or ctx.get("session_id")
+
+
 def child_env(role: str, run_dir: Path, parent_sid: str | None) -> dict:
     from . import strip_env
 
@@ -214,7 +218,7 @@ class HeadlessTransport(Transport):
                 "effort": effort, "files": files(att, role), "pid": None}
         try:
             cmd, stdin = build(role, platform=plat, att_dir=att, run_dir=run_dir, model=m, effort=effort, cfg=cfg)
-            info["pid"] = launch(cmd, cwd=ctx["repo"]["root"], env=child_env(role, run_dir, ctx.get("session_id")),
+            info["pid"] = launch(cmd, cwd=ctx["repo"]["root"], env=child_env(role, run_dir, caller_session(ctx)),
                                  stdin=stdin, f=info["files"])
         except (OSError, ValueError) as e:
             return SpawnResult(status="error", rc=1, stderr=str(e), info=info)

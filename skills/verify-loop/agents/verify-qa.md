@@ -55,6 +55,11 @@ project facts, app URL, login status, artifact and log dirs, verdict path). Thes
    in Claude Code) with `{}` (or `{"fullPage": true}`).
    **Never pass `filename`** to any screenshot, snapshot or PDF tool: files are saved to the artifacts dir
    automatically and the tool result gives the path — quote that path as evidence.
+   **Design references:** when the brief has a `## Design references` section (approved mockups, absolute paths),
+   open each HTML mockup with `browser_navigate` to `file://<path>` and screenshot it (if file URLs are refused, or
+   for images: Read the file), then compare the changed UI against it in a check per UI criterion; a clear divergence
+   the criteria cover is a finding with the mockup path and the UI screenshot as evidence. Outside `browser` scope,
+   list the visual comparison under `unverified[]`.
 8. Login: follow the task's login status. If a page redirects to the login page (verify.json
    `logged_in_check.login_url_regex`, or an obvious login form), mark that check `blocked` with need `auth_missing`
    or `auth_expired` and the `how_to_fix` from the task. Never type credentials, never try to bypass auth.

@@ -15,8 +15,8 @@ that adds value. You fix blocking findings until the loop passes. The `vloop` CL
 
 `<skill_dir>` is the folder that holds this `SKILL.md` (Claude Code: `${CLAUDE_SKILL_DIR}`; Codex: the path the skill
 was loaded from). `$VL` is `<skill_dir>/bin/vloop` as an absolute path; it needs `python3` ≥ 3.10. Always type `$VL`
-the same way so permission rules match. The session id comes from the environment (`CLAUDE_CODE_SESSION_ID`,
-`CODEX_THREAD_ID`); the CLI detects Claude Code or Codex by itself.
+the same way so permission rules match. The session id comes from `--session`, `$VLOOP_SESSION`, the root session
+(Verify orchestrator, below) or the platform's env (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`).
 
 ## The loop
 
@@ -153,7 +153,15 @@ Never approve a sub-agent's permission or trust dialog on the user's behalf; sho
   turn specialists on, never off, unless a flag says `off`.
 - If you stopped to ask the user something and the gate blocks, end with the question or run
   `$VL defer --reason "<why>"`.
-- Verify agents never spawn agents; delegated sub-agents don't run this loop: they list the changed files in their
-  final report and the orchestrator verifies.
+- Verify agents never spawn agents; delegated sub-agents don't run this loop (they list the changed files in their
+  final report and the orchestrator verifies), except the Verify orchestrator below.
 - The gate mode (`warn`, `enforce`, `off`) is the user's choice: show it with `$VL mode`, change it only when asked
   (`$VL mode enforce`).
+
+## Verify orchestrator
+
+An interactive orchestrator tab of kind `verify` (Claude Code, depth ≥ 1) runs this loop for the main session
+(details: `transports.md`); `vloop` uses the root session, so a pass, `skip` or `decide` closes the main gate. Begin:
+`$VL begin --repo <path> --max-failed 0 [--mockups <dir>]` (0 = no attempt limit; mockups become the brief's
+`## Design references` and turn ux on). FAIL: fix nothing, agree the fixes with the user, hand them back, later
+`begin --rerun`. "Досить" (enough): `$VL decide accept --run <id> --note "<the user's words>"`. Retro runs there.

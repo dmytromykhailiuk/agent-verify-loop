@@ -42,7 +42,10 @@ your role.
    (read them); no hard-coded colours or sizes where tokens exist.
 5. Responsive CSS: layouts that break at narrow widths, fixed widths, overflow, touch target size.
 6. Copy: labels, errors and empty-state text are clear, consistent with the rest of the UI and match the request.
-When the request or brief includes a spec (mockup, screenshot, exact copy), check the code against it.
+When the request or brief includes a spec (mockup, screenshot, exact copy), check the code against it. A
+`## Design references` section in the brief lists the approved mockups (absolute paths): read every listed file
+(HTML, images) and treat a clear divergence from it (missing element or state, different copy, layout or tokens) as a
+finding, with the mockup path in `problem`.
 Stay inside this charter: logic bugs, security and performance belong to other reviewers.
 
 ## 4. Calibration

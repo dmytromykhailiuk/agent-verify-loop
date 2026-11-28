@@ -26,6 +26,10 @@ This file holds the run data only. A generalist reviewer checks the rest of the 
 
 The brief is the implementer's summary; when it conflicts with the user's request, the request wins.
 
+A `## Design references` section in the brief lists the approved mockups of this change (absolute paths, written by
+`vloop begin --mockups`). They are the UI spec: when your charter covers the UI, read every file it lists and check
+the changed UI code against them (layout, states, copy, tokens).
+
 ## Focus (from triage — start here, but review the whole change within your charter)
 
 {{focus}}

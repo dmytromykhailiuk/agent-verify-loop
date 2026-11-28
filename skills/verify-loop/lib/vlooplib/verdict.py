@@ -1160,7 +1160,7 @@ def judge_attempt(run_dir: Path, attempt: int, *, elapsed_s: float | None = None
         streak = 0
     escalate = None
     if kind == "loop":
-        if result == "fail" and failed >= max_failed:
+        if result == "fail" and max_failed > 0 and failed >= max_failed:
             escalate = {"reason": f"{failed} failed attempts"}
         elif result == "inconclusive" and streak >= max_inconclusive:
             escalate = {"reason": f"{streak} inconclusive attempts in a row"}
@@ -1226,10 +1226,19 @@ def _prefix(judge: dict) -> str:
     return "verify"
 
 
+def failures_text(failed, max_failed) -> str:
+    """`2/3`, or `2 (no limit)` for `max_failed_attempts: 0`."""
+    try:
+        limit = int(max_failed)
+    except (TypeError, ValueError):
+        limit = 3
+    return f"{failed or 0} (no limit)" if limit <= 0 else f"{failed or 0}/{limit}"
+
+
 def status_line(judge: dict) -> str:
     parts = [_prefix(judge), f"attempt {judge.get('attempt')}"]
     if judge.get("kind") != "standalone":
-        parts.append(f"failures {judge.get('failed_attempts', 0)}/{judge.get('max_failed', 3)}")
+        parts.append(f"failures {failures_text(judge.get('failed_attempts', 0), judge.get('max_failed', 3))}")
     roles = judge.get("roles") or {}
     for role in ROLES:
         if role in roles:

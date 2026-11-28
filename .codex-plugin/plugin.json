@@ -1,6 +1,6 @@
 {
   "name": "agent-verify-loop",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Independent verification loop for coding agents: the verify-* skills and hooks. Install the agents with `vloop setup --agent codex --only agents`.",
   "author": {
     "name": "dmytromykhailiuk"

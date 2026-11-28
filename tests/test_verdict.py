@@ -1273,5 +1273,56 @@ class TestSpecialistJudge(SpecialistBase):
         self.assertTrue(V.status_line(judge).startswith("verify-review · attempt 1 · review PASS · security PASS"))
 
 
+
+class TestMaxFailedLimit(Base):
+    """Every escalation branch of `judge_attempt` with the per-run limit (`max_failed_attempts: 0` = no limit)."""
+
+    def setUp(self):
+        super().setUp()
+        self.plan = {"reviewer": {"run": True, "mode": "full"}}
+
+    def fail_at(self, failed_before, **kw):
+        self.write_ctx(failed_attempts=failed_before, inconclusive_streak=0)
+        self.attempt(1, rev=reviewer([rfinding()]), plan=self.plan)
+        return self.judge(1, **kw)
+
+    def test_limit_reached_escalates(self):
+        j = self.fail_at(2, max_failed=3)
+        self.assertEqual((j["result"], j["failed_attempts"]), ("fail", 3))
+        self.assertEqual(j["escalate"], {"reason": "3 failed attempts"})
+        self.assertIn("failures 3/3", j["status_line"])
+
+    def test_below_limit_does_not_escalate(self):
+        j = self.fail_at(0, max_failed=3)
+        self.assertIsNone(j["escalate"])
+        self.assertIn("failures 1/3", j["status_line"])
+
+    def test_zero_means_no_limit(self):
+        j = self.fail_at(25, max_failed=0)
+        self.assertEqual((j["result"], j["failed_attempts"], j["max_failed"]), ("fail", 26, 0))
+        self.assertIsNone(j["escalate"])
+        self.assertIn("failures 26 (no limit)", j["status_line"])
+
+    def test_zero_keeps_the_inconclusive_streak_limit(self):
+        self.write_ctx(failed_attempts=4, inconclusive_streak=1)
+        self.attempt(1, rev=reviewer([], verdict="inconclusive", summary="x"), plan=self.plan)
+        j = self.judge(1, max_failed=0, max_inconclusive=2)
+        self.assertEqual(j["result"], "inconclusive")
+        self.assertEqual(j["escalate"], {"reason": "2 inconclusive attempts in a row"})
+
+    def test_zero_pass_closes_without_escalation(self):
+        self.write_ctx(failed_attempts=7)
+        self.attempt(1, rev=reviewer([], verdict="pass"), plan=self.plan)
+        j = self.judge(1, max_failed=0)
+        self.assertEqual((j["result"], j["escalate"]), ("pass", None))
+
+    def test_failures_text(self):
+        self.assertEqual(V.failures_text(2, 3), "2/3")
+        self.assertEqual(V.failures_text(2, 0), "2 (no limit)")
+        self.assertEqual(V.failures_text(None, None), "0/3")
+        self.assertEqual(V.status_line(J(failed_attempts=1, max_failed=0)), "verify-loop · attempt 1 · failures 1 "
+                                                                            "(no limit) · 4m10s")
+
+
 if __name__ == "__main__":
     unittest.main()

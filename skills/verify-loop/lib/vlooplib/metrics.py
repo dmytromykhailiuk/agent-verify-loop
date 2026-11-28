@@ -1404,12 +1404,23 @@ def _spawns_retro(name: str) -> bool:
 
 
 def _herdr_cli_at_depth0() -> str | None:
+    """The herdr-agent CLI where the Herdr transport may run: depth 0, or a Verify orchestrator tab."""
     from .transports import herdr
 
-    if os.environ.get("HERDR_ENV") != "1" or herdr.depth() != 0:
-        return None
-    cli = herdr.herdr_agent()
-    return cli if cli and herdr.integration_ok(cli) else None
+    return herdr.usable_cli()
+
+
+def _run_transport(ctx: dict, cfg: dict) -> str:
+    """The transport recorded at `begin` while it is still available here (the retro runs where the loop ran), else
+    a fresh selection."""
+    name = (ctx or {}).get("transport")
+    if isinstance(name, str) and name in transports.names():
+        try:
+            if transports.get(name).available(cfg):
+                return name
+        except Exception as e:  # noqa: BLE001 - a broken extension must not break the retro
+            util.log_error("metrics.run_transport", e)
+    return transports.select(cfg).name
 
 
 def retro_next(run_id: str, transport_name: str | None, platform: str | None, task: Path | None = None,
@@ -1478,7 +1489,7 @@ def retro_plan(run_id: str) -> tuple[str, dict]:
     cfg = config.load((ctx.get("repo") or {}).get("root"))
     m = compute_metrics(run_id)
     policy, reason = decide_policy(m, cfg)
-    transport = transports.select(cfg).name
+    transport = _run_transport(ctx, cfg)
     downgraded = policy == "full" and not vault.available()
     if downgraded:
         policy, reason = "light", f"{reason}; no agent-vault to write the retro"
@@ -1540,7 +1551,8 @@ def retro_prep(run_id: str | None, sid: str | None) -> tuple[str, str]:
         rd = _runs_dir() / run_id
         rd.mkdir(parents=True, exist_ok=True)
         repo = _repo_of((st or {}).get("cwd"))
-        ctx = {"schema": 1, "run_id": run_id, "kind": "retro", "session_id": sid, "created_at": util.now_iso(),
+        ctx = {"schema": 1, "run_id": run_id, "kind": "retro", "session_id": sid,
+               "caller_session_id": util.session_id_from_env() or sid, "created_at": util.now_iso(),
                "repo": repo, "target": None, "roles": ["retro"], "app_url": None,
                "transport": transports.select(config.load((repo or {}).get("root"))).name,
                "platform": _platform_name(sid),
@@ -1553,7 +1565,7 @@ def retro_prep(run_id: str | None, sid: str | None) -> tuple[str, str]:
     if not (rd / "retro" / "plan.json").exists():
         util.atomic_write_json(rd / "retro" / "plan.json",
                                {"policy": "full", "reason": "requested (retro-prep)", "at": util.now_iso()})
-    nxt = retro_next(run_id, transports.select(cfg).name, m.get("platform"))
+    nxt = retro_next(run_id, _run_transport(ctx, cfg), m.get("platform"))
     if task is None:
         return f"{nxt}\nmetrics: {rd / 'retro' / 'metrics.json'}\ndigest: {rd / 'retro' / 'digest.md'}", run_id
     return f"retro task: {task}\n{nxt}", run_id

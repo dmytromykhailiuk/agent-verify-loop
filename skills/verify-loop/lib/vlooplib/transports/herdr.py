@@ -15,8 +15,14 @@ from .base import HookContext, SpawnResult, Transport
 
 EXIT_STATUS = {0: "done", 3: "blocked", 4: "timeout", 5: "dead", 6: "no_result", 7: "api_error"}
 MIN_INTEGRATION = 1
+KIND_INTEGRATION = 3
+VERIFY_KIND = "verify"
+VERIFIER_KIND = "verifier"
+OWNER = "verify-orchestrator"
 ENV_STRIP = ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_AGENT_DIR",
-             "HERDR_AGENT_ID", "HERDR_AGENT_DEPTH", "HERDR_PARENT_SESSION_ID", "HERDR_ROOT_SESSION_ID"]
+             "HERDR_AGENT_ID", "HERDR_AGENT_DEPTH", "HERDR_PARENT_SESSION_ID", "HERDR_ROOT_SESSION_ID",
+             "HERDR_AGENT_KIND", "HERDR_AGENT_PARENT_ID", "HERDR_ARTIFACTS_DIR", "HERDR_AGENT_INTERACTIVE",
+             "HERDR_AGENT_READ_ONLY", "HERDR_AGENT_MAY_DELEGATE"]
 HERDR_ROLES = {"reviewer": "verify-review", "security": "verify-security", "perf": "verify-perf", "ux": "verify-ux",
                "qa": "verify-qa", "retro": "vault-retro"}
 RETRO_TOOLS = ["Bash(git log *)", "Bash(git show *)", "Bash(git diff *)", "Bash(git ls-files *)", "Bash(git grep *)",
@@ -29,6 +35,21 @@ def depth() -> int:
         return int(os.environ.get("HERDR_AGENT_DEPTH") or 0)
     except ValueError:
         return 0
+
+
+def kind() -> str:
+    return os.environ.get("HERDR_AGENT_KIND") or ""
+
+
+def _claude() -> bool:
+    from .. import platforms
+
+    return platforms.detect().name == "claude"
+
+
+def verify_orchestrator() -> bool:
+    """A Verify orchestrator tab of herdr-agents (integration 3): Claude, inside Herdr, depth >= 1, kind `verify`."""
+    return os.environ.get("HERDR_ENV") == "1" and depth() >= 1 and kind() == VERIFY_KIND and _claude()
 
 
 def _executable(path: str | None) -> str | None:
@@ -102,22 +123,42 @@ def integration_number(binary: str) -> int | None:
     return value
 
 
-_warned: set[str] = set()
+_warned: set[tuple[str, int]] = set()
 
 
-def integration_ok(binary: str | None = None) -> bool:
+def integration_ok(binary: str | None = None, minimum: int = MIN_INTEGRATION) -> bool:
     binary = binary or herdr_agent()
     if not binary:
         return False
     number = integration_number(binary)
-    if number is not None and number >= MIN_INTEGRATION:
+    if number is not None and number >= minimum:
         return True
-    if binary not in _warned:
-        _warned.add(binary)
+    if (binary, minimum) not in _warned:
+        _warned.add((binary, minimum))
         found = f"integration {number}" if number is not None else "no integration number"
         sys.stderr.write(f"vloop: {binary} reports {found}; the Herdr transport needs integration >= "
-                         f"{MIN_INTEGRATION}. Update herdr-agents; using the Agent-tool transport.\n")
+                         f"{minimum}. Update herdr-agents; using the Agent-tool transport.\n")
     return False
+
+
+def usable_cli() -> str | None:
+    """The herdr-agent CLI when the Herdr transport may run here: at depth 0 inside Herdr, or in a Verify
+    orchestrator tab when herdr-agents speaks integration >= 3; else None."""
+    if os.environ.get("HERDR_ENV") != "1":
+        return None
+    d = depth()
+    if d != 0 and not verify_orchestrator():
+        return None
+    binary = herdr_agent()
+    if not binary:
+        return None
+    return binary if integration_ok(binary, MIN_INTEGRATION if d == 0 else KIND_INTEGRATION) else None
+
+
+def kind_args() -> list[str]:
+    binary = herdr_agent()
+    number = integration_number(binary) if binary else None
+    return ["--kind", VERIFIER_KIND] if number is not None and number >= KIND_INTEGRATION else []
 
 
 def _bin() -> str:
@@ -134,8 +175,8 @@ def role_cmd(role: str, *, run_dir: Path, att_dir: Path, repo_root: str, model: 
     """herdr-agent command for a review role or QA of one attempt."""
     t = (cfg.get("timeouts_s") or {}).get(role, 1200)
     prompt = common.task_prompt(Path(att_dir) / f"{role}.prompt.md")
-    cmd = [_bin(), "run", HERDR_ROLES[role], "--model", model, "--effort", effort, "--cwd", str(repo_root),
-           "--timeout", str(int(t)), "--json", "--prompt", prompt, "--",
+    cmd = [_bin(), "run", HERDR_ROLES[role], *kind_args(), "--model", model, "--effort", effort,
+           "--cwd", str(repo_root), "--timeout", str(int(t)), "--json", "--prompt", prompt, "--",
            "--agent", common.agent_name(role), "--permission-mode", str(cfg.get("permission_mode") or "auto")]
     if role in REVIEW_ROLES:
         return cmd + ["--strict-mcp-config", "--allowedTools", *common.claude_tools(role, run_dir)]
@@ -158,7 +199,7 @@ def retro_cmd(*, run_dir: Path, cwd: str, has_repo: bool, cfg: dict) -> list[str
     m, e = (cfg.get("models") or {}).get("retro") or ["sonnet", "medium"]
     t = (cfg.get("timeouts_s") or {}).get("retro", 1200)
     vr = vault_root(cwd, has_repo)
-    return [_bin(), "run", HERDR_ROLES["retro"], "--model", m, "--effort", e, "--cwd", str(cwd),
+    return [_bin(), "run", HERDR_ROLES["retro"], *kind_args(), "--model", m, "--effort", e, "--cwd", str(cwd),
             "--timeout", str(int(t)), "--json", "--prompt", common.task_prompt(Path(run_dir) / "retro" / "task.md"),
             "--", "--agent", common.agent_name("retro"), "--permission-mode", str(cfg.get("permission_mode") or "auto"),
             "--strict-mcp-config", "--allowedTools", *retro_tools(), common.rule("Read", vr), common.rule("Edit", vr),
@@ -246,10 +287,7 @@ class HerdrTransport(Transport):
     supports_retro = True
 
     def available(self, cfg: dict) -> bool:
-        if os.environ.get("HERDR_ENV") != "1" or depth() != 0:
-            return False
-        binary = herdr_agent()
-        return binary is not None and integration_ok(binary)
+        return usable_cli() is not None
 
     def spawn_plan(self, role: str, ctx: dict, attempt: int, prompt_path: str | Path, model: str,
                    effort: str) -> list[str]:

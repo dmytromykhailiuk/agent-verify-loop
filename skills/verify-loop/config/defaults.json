@@ -5,7 +5,7 @@
   "transport_modules": [],
   "platforms": {"codex": {"triage": {"model": null, "effort": "medium"},
                          "models": {"reviewer": null, "qa": null, "security": null, "perf": null, "ux": null}}},
-  "gate": {"max_blocks_per_fp": 2, "inflight_ttl_min": 60, "non_cli_mode": "warn",
+  "gate": {"max_blocks_per_fp": 2, "inflight_ttl_min": 60, "external_owner_ttl_min": 1440, "non_cli_mode": "warn",
            "scan_on_stop": {"claude": false, "codex": true}},
   "integrity": {"enabled": true, "qa_allowed_paths": []},
   "loop": {"max_failed_attempts": 3, "max_inconclusive_streak": 2},

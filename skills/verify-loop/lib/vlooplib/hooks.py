@@ -434,7 +434,14 @@ def gate_reason(st: dict, keys: list[str]) -> str:
         rs = st["repos"][k]
         loop = rs.get("loop") or {}
         run_id = loop.get("run_id")
-        if loop.get("status") in state.OPEN and run_id:
+        if loop.get("status") in state.OPEN and run_id and loop.get("owner"):
+            sentences.append(
+                f"run {run_id} belongs to {loop['owner']} (its Herdr tab), but the owner has been silent longer "
+                f"than gate.external_owner_ttl_min (last activity {util.local_hhmm(loop.get('owner_at'))}). Ask the "
+                f"user whether to continue there, or close the loop: {_vl()} decide accept|stop --run {run_id} "
+                f"--reason \"<the user's words>\" (after a judged FAIL), or {_vl()} skip --reason "
+                f"\"<the user's words>\".")
+        elif loop.get("status") in state.OPEN and run_id:
             if loop.get("last_result") in ("fail", "inconclusive"):
                 sentences.append(
                     f"run {run_id} is still open — attempt {loop.get('attempt')} was "
@@ -565,7 +572,7 @@ def _gate(st: dict, sid: str, mode: str, payload: dict) -> dict | None:
             for k in sorted(st.get("repos") or {}):
                 loop = st["repos"][k].get("loop") or {}
                 run_id = loop.get("run_id")
-                if loop.get("retro") == "pending" and run_id and \
+                if loop.get("retro") == "pending" and run_id and not loop.get("owner") and \
                         not (util.state_dir() / "runs" / run_id / "retro" / "plan.json").exists():
                     loop["retro"] = "requested"
                     state.save_session(st)
@@ -576,8 +583,17 @@ def _gate(st: dict, sid: str, mode: str, payload: dict) -> dict | None:
     if isinstance(tasks, list) and any(isinstance(t, dict) and t.get("status") == "running" for t in tasks):
         state.append_event(sid, "gate_wait", reason="background")
         return None
-    ttl = float(gate_cfg.get("inflight_ttl_min", 60)) * 60
     now = time.time()
+    owner_ttl = float(gate_cfg.get("external_owner_ttl_min", 1440)) * 60
+    owned = [k for k in pend if state.owner_active(st["repos"][k].get("loop"), owner_ttl, now)]
+    if owned:
+        for k in owned:
+            state.append_event(sid, "gate_wait", repo=k, reason="external-owner",
+                               owner=(st["repos"][k].get("loop") or {}).get("owner"))
+        pend = [k for k in pend if k not in owned]
+        if not pend:
+            return None
+    ttl = float(gate_cfg.get("inflight_ttl_min", 60)) * 60
     for k in pend:
         t = util.parse_iso((st["repos"][k].get("loop") or {}).get("inflight_since"))
         if t is not None and now - t < ttl:

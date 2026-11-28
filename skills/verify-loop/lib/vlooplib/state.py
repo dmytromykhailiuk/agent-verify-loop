@@ -114,7 +114,32 @@ def _new_loop() -> dict:
         "closed_at": None,
         "closed_reason": None,
         "last_status_line": None,
+        "owner": None,
+        "owner_at": None,
     }
+
+
+def set_owner(loop: dict, owner: str | None) -> None:
+    """Mirror of the run's `ctx["owner"]` (an external loop owner, e.g. the Verify orchestrator); `owner_at` is the
+    last activity of that owner and starts the gate's `external_owner_ttl_min`."""
+    loop["owner"] = owner or None
+    loop["owner_at"] = util.now_iso() if owner else None
+
+
+def touch_owner(loop: dict) -> None:
+    if loop.get("owner"):
+        loop["owner_at"] = util.now_iso()
+
+
+def owner_active(loop: dict | None, ttl_s: float, now: float | None = None) -> bool:
+    """An open loop whose external owner was active within `ttl_s` (<= 0: no expiry)."""
+    loop = loop or {}
+    if not loop.get("owner") or loop.get("status") not in OPEN or not loop.get("run_id"):
+        return False
+    if ttl_s <= 0:
+        return True
+    t = util.parse_iso(loop.get("owner_at"))
+    return t is not None and (time.time() if now is None else now) - t < ttl_s
 
 
 def repo_state(st: dict, repo: dict, create: bool = True) -> dict | None:

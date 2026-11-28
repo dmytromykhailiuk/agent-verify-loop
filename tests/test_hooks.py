@@ -385,5 +385,73 @@ class GateTest(HookCase):
         self.assertEqual(out["reason"].count("If the task is finished"), 1)
 
 
+    def ago(self, seconds: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - seconds))
+
+    def test_external_owner_waits_within_ttl(self):
+        self.touch()
+        self.set_loop(status="open", run_id="r1", attempt=1, last_result="fail", owner="verify-orchestrator",
+                      owner_at=util.now_iso())
+        self.assertIsNone(self.stop(env=ENFORCE))
+        ev = self.events("s1")[-1]
+        self.assertEqual((ev["event"], ev["data"]["reason"], ev["data"]["owner"]),
+                         ("gate_wait", "external-owner", "verify-orchestrator"))
+        self.set_loop(status="escalated")
+        self.assertIsNone(self.stop(env=ENFORCE), "an escalated owned loop is the owner's question to ask")
+        self.assertNotIn("gate_block", self.event_names("s1"))
+
+    def test_external_owner_ttl_expired_blocks_with_owner_reason(self):
+        self.touch()
+        self.set_loop(status="open", run_id="r1", attempt=1, last_result="fail", owner="verify-orchestrator",
+                      owner_at=self.ago(25 * 3600))
+        out = self.stop(env=ENFORCE)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("run r1 belongs to verify-orchestrator (its Herdr tab)", out["reason"])
+        self.assertIn("gate.external_owner_ttl_min", out["reason"])
+        self.assertIn("decide accept|stop --run r1", out["reason"])
+
+    def test_external_owner_ttl_from_config(self):
+        self.write_user_config(gate={"external_owner_ttl_min": 5})
+        self.touch()
+        self.set_loop(status="open", run_id="r1", attempt=1, owner="verify-orchestrator", owner_at=self.ago(600))
+        self.assertEqual(self.stop(env=ENFORCE)["decision"], "block")
+        self.set_loop(owner_at=self.ago(60))
+        self.assertIsNone(self.stop(env=ENFORCE))
+        self.write_user_config(gate={"external_owner_ttl_min": 0})
+        self.set_loop(owner_at=self.ago(90 * 86400))
+        self.assertIsNone(self.stop(env=ENFORCE), "ttl 0: the owner never expires")
+
+    def test_closed_or_ownerless_loops_still_block(self):
+        self.touch()
+        self.set_loop(status="open", run_id="r1", attempt=1, last_result="fail", owner=None, owner_at=None)
+        self.assertIn("run r1 is still open", self.stop(env=ENFORCE)["reason"])
+        self.set_loop(status="accepted", owner="verify-orchestrator", owner_at=util.now_iso())
+        self.assertEqual(self.stop(env=ENFORCE)["decision"], "block", "a closed loop has no owner to wait for")
+
+    def test_owned_repo_waits_while_another_blocks(self):
+        other = self.make_repo("other", {"x.py": "x\n"})
+        self.touch()
+        self.edit("s1", other, "x.py")
+        p = self.state / "sessions" / "s1.json"
+        st = json.loads(p.read_text())
+        for rs in st["repos"].values():
+            if rs["root"] == str(self.root):
+                rs["loop"].update(status="open", run_id="r1", attempt=1, owner="verify-orchestrator",
+                                  owner_at=util.now_iso())
+        p.write_text(json.dumps(st))
+        out = self.stop(env=ENFORCE)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("— other: 1 files (x.py).", out["reason"])
+        self.assertNotIn(self.slug + ":", out["reason"])
+
+    def test_owned_loop_skips_the_retro_block(self):
+        self.touch()
+        self.set_loop(run_id="r9", retro="pending", status="passed", owner="verify-orchestrator",
+                      owner_at=util.now_iso())
+        write(self.root / "a.js", "a\n")
+        self.assertIsNone(self.stop(env=ENFORCE), "the Verify orchestrator runs the retro, not main")
+        self.assertNotIn("retro_block", self.event_names("s1"))
+
+
 if __name__ == "__main__":
     unittest.main()

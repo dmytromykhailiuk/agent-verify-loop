@@ -244,6 +244,12 @@ number so each can check the other (guardrails and vault sync need contract 2 an
 - **Without it (or with agent-vault contract 1):** nothing breaks. No guardrails block and no sync-prep; Lessons and notes are empty, the task files simply lack those sections, and the
   retro is "light only (no agent-vault)": metrics and the ledger are still updated.
 
+## Verify orchestrator (herdr-agents >= 0.2.0)
+
+The Verify orchestrator features (root-session loops, Herdr transport at depth >= 1, `--kind verifier`, loop owner,
+`begin --max-failed`/`--mockups`) need herdr-agents >= 0.2.0 (INTEGRATION 3). With an older herdr-agents vloop warns and
+degrades to the Agent tool. See [docs/transports.md](docs/transports.md).
+
 ## Migrating from a hand-installed `~/.claude/skills/verify-loop`
 
 1. Install the plugin (or run the new `vloop setup`).

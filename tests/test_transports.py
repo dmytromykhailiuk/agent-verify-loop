@@ -229,6 +229,100 @@ class RegistryTest(HermeticCase):
         self.assertEqual(env["X"], "1")
 
 
+
+def herdr_stub(path: Path, integration: int) -> Path:
+    return exe(path, f"#!/bin/sh\necho '{{\"integration\": {integration}}}'\n")
+
+
+class VerifyOrchestratorTransportTest(HermeticCase):
+    """Herdr transport at depth >= 1: only in a Verify orchestrator tab (kind `verify`) on integration >= 3."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.update({"HERDR_ENV": "1", "HERDR_AGENT_DEPTH": "1", "HERDR_AGENT_KIND": "verify"})
+        os.environ["VERIFY_HERDR_AGENT"] = str(herdr_stub(self.tmp / "v3" / "herdr-agent", 3))
+
+    def test_verify_kind_at_depth1_with_integration3(self):
+        self.assertTrue(herdr.verify_orchestrator())
+        self.assertEqual(herdr.usable_cli(), os.environ["VERIFY_HERDR_AGENT"])
+        self.assertEqual(transports.select({}).name, "herdr")
+        os.environ["HERDR_AGENT_DEPTH"] = "2"
+        self.assertEqual(transports.select({}).name, "herdr")
+
+    def test_integration2_warns_and_falls_back(self):
+        import contextlib
+        import io
+
+        os.environ["VERIFY_HERDR_AGENT"] = str(herdr_stub(self.tmp / "v2" / "herdr-agent", 2))
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self.assertEqual(transports.select({}).name, "agent")
+        self.assertIn("integration 2", buf.getvalue())
+        self.assertIn("needs integration >= 3", buf.getvalue())
+        os.environ["HERDR_AGENT_DEPTH"] = "0"
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(transports.select({}).name, "herdr", "depth 0 keeps the integration >= 1 rule")
+
+    def test_other_kinds_and_outside_herdr(self):
+        for kind in ("", "implementer", "planner", "verifier", "legacy"):
+            os.environ["HERDR_AGENT_KIND"] = kind
+            self.assertEqual(transports.select({}).name, "agent", kind)
+            self.assertIsNone(herdr.usable_cli())
+        os.environ["HERDR_AGENT_KIND"] = "verify"
+        os.environ["HERDR_ENV"] = "0"
+        self.assertEqual(transports.select({}).name, "agent")
+        self.assertFalse(herdr.verify_orchestrator())
+
+    def test_codex_path_unchanged(self):
+        os.environ["VLOOP_PLATFORM"] = "codex"
+        self.assertFalse(herdr.verify_orchestrator())
+        self.assertEqual(transports.select({}).name, "agent")
+
+    def test_kind_flag_on_commands(self):
+        cfg = config.defaults()
+        run = Path("/s/runs/R")
+        cmd = herdr.role_cmd("reviewer", run_dir=run, att_dir=run / "attempt-1", repo_root="/repo", model="sonnet",
+                             effort="medium", cfg=cfg)
+        self.assertEqual(cmd[1:5], ["run", "verify-review", "--kind", "verifier"])
+        os.environ["VERIFY_VAULT_CLI"] = "/nonexistent/vault"
+        cmd = herdr.retro_cmd(run_dir=run, cwd="/repo", has_repo=True, cfg=cfg)
+        self.assertEqual(cmd[1:5], ["run", "vault-retro", "--kind", "verifier"])
+        os.environ["VERIFY_HERDR_AGENT"] = str(herdr_stub(self.tmp / "v1" / "herdr-agent", 1))
+        cmd = herdr.role_cmd("reviewer", run_dir=run, att_dir=run / "attempt-1", repo_root="/repo", model="sonnet",
+                             effort="medium", cfg=cfg)
+        self.assertNotIn("--kind", cmd, "herdr-agents before integration 3 has no --kind")
+
+    def test_hook_context_attributes_to_root(self):
+        os.environ.update({"HERDR_PARENT_SESSION_ID": "root", "HERDR_ROOT_SESSION_ID": "root"})
+        hc = transports.hook_context({"session_id": "verify-tab"})
+        self.assertEqual((hc.target_sid, hc.is_child, hc.suppress_gate), ("root", True, True))
+
+    def test_retro_uses_the_run_transport_while_available(self):
+        from vlooplib import metrics
+
+        self.assertEqual(metrics._run_transport({"transport": "herdr"}, {}), "herdr")
+        self.assertEqual(metrics._run_transport({"transport": "headless"}, {}), "headless")
+        self.assertEqual(metrics._run_transport({"transport": "nope"}, {}), "herdr", "unknown → fresh selection")
+        os.environ["HERDR_AGENT_KIND"] = "implementer"
+        self.assertEqual(metrics._run_transport({"transport": "herdr"}, {}), "agent", "herdr gone → fresh selection")
+        os.environ["HERDR_AGENT_KIND"] = "verify"
+        self.assertTrue(metrics._herdr_cli_at_depth0())
+        os.environ["HERDR_AGENT_KIND"] = ""
+        self.assertIsNone(metrics._herdr_cli_at_depth0())
+
+    def test_strip_env_has_the_kind_keys(self):
+        keys = transports.strip_env()
+        for k in ("HERDR_AGENT_KIND", "HERDR_AGENT_PARENT_ID", "HERDR_ARTIFACTS_DIR", "HERDR_AGENT_INTERACTIVE"):
+            self.assertIn(k, keys)
+
+    def test_strip_env_has_the_delegation_keys(self):
+        os.environ.update({"HERDR_AGENT_READ_ONLY": "1", "HERDR_AGENT_MAY_DELEGATE": "0"})
+        env = transports.child_env()
+        for k in ("HERDR_AGENT_READ_ONLY", "HERDR_AGENT_MAY_DELEGATE"):
+            self.assertIn(k, transports.strip_env())
+            self.assertNotIn(k, env)
+
+
 class AgentNamesTest(HermeticCase):
     def test_plain_install(self):
         self.assertEqual(common.agent_names("reviewer"), ("verify-reviewer", "agent-verify-loop:verify-reviewer"))
@@ -455,6 +549,14 @@ class HeadlessRunTest(h.Case):
         self.assertIn("verify-loop", call["stdin"].lower())
         self.assertTrue((self.att / "reviewer.headless.stdout").is_file())
         self.assertEqual((self.att / "reviewer.headless.rc").read_text().strip(), "0")
+
+    def test_parent_env_is_the_caller_session(self):
+        platforms.set_override("codex")
+        self.ctx["caller_session_id"] = "verify-tab-session"
+        self.assertEqual(self.spawn().status, "done")
+        call = json.loads(self.log.read_text().splitlines()[0])
+        self.assertEqual(call["env"]["VLOOP_PARENT_SESSION_ID"], "verify-tab-session")
+        self.assertEqual(self.ctx["session_id"], "parent-sid")
 
     def test_codex_failure_is_error(self):
         platforms.set_override("codex")

@@ -19,6 +19,11 @@ Follow your system prompt (procedure, modes, verdict rules, output contract). Th
 
 {{brief}}
 
+A `## Design references` section in the brief lists the approved mockups of this change (absolute paths, written by
+`vloop begin --mockups`). When the scope allows a browser, open each one next to the running UI and check the UI
+criteria against it; otherwise compare what your checks can reach (copy, states) and list the visual comparison under
+`unverified[]`.
+
 ## Focus (from triage)
 
 {{focus}}

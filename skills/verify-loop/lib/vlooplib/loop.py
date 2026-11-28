@@ -127,8 +127,64 @@ def _event(ctx: dict, event: str, attempt: int | None = None, **data) -> None:
                            attempt=attempt, **data)
 
 
-def _max_failed(cfg: dict) -> int:
+def _max_failed(cfg: dict, ctx: dict | None = None) -> int:
+    """The run's own limit (`begin --max-failed`, 0 = no limit), else config `loop.max_failed_attempts`."""
+    own = (ctx or {}).get("max_failed_attempts")
+    if isinstance(own, int) and not isinstance(own, bool):
+        return own
     return int((cfg.get("loop") or {}).get("max_failed_attempts", 3))
+
+
+def _failures(ctx: dict, cfg: dict) -> str:
+    from . import verdict
+
+    return verdict.failures_text(ctx.get("failed_attempts", 0), _max_failed(cfg, ctx))
+
+
+MOCKUPS_MAX = 50
+
+
+def _design_refs(values: list[str] | None) -> list[str]:
+    """Absolute paths of `--mockups DIR|FILE` (files of a directory, recursively, hidden ones skipped)."""
+    out: list[str] = []
+    for raw in values or []:
+        p = Path(raw).expanduser()
+        if not p.is_absolute():
+            p = Path(os.getcwd()) / p
+        p = Path(os.path.realpath(p))
+        if p.is_file():
+            found = [p]
+        elif p.is_dir():
+            found = sorted(f for f in p.rglob("*") if f.is_file()
+                           and not any(part.startswith(".") for part in f.relative_to(p).parts))
+            if not found:
+                raise Fail(f"--mockups {raw}: the directory has no files")
+        else:
+            raise Fail(f"--mockups {raw}: no such file or directory")
+        for f in found:
+            if str(f) not in out:
+                out.append(str(f))
+    if len(out) > MOCKUPS_MAX:
+        raise Fail(f"--mockups: {len(out)} files > {MOCKUPS_MAX}; pass the mockup files themselves")
+    return out
+
+
+def _owner_fields(args) -> dict:
+    """Run fields of a loop started by the Verify orchestrator (owner, no attempt limit by default) and of
+    `--max-failed` / `--mockups`."""
+    from .transports import herdr
+
+    out: dict = {}
+    if herdr.verify_orchestrator():
+        out["owner"] = herdr.OWNER
+        out["max_failed_attempts"] = 0
+    if getattr(args, "max_failed", None) is not None:
+        if args.max_failed < 0:
+            raise Fail("--max-failed must be >= 0 (0 = no limit)")
+        out["max_failed_attempts"] = int(args.max_failed)
+    if getattr(args, "mockups", None):
+        out["design_refs"] = _design_refs(args.mockups)
+    return out
 
 
 def _project(ctx: dict, cfg: dict) -> dict:
@@ -328,6 +384,7 @@ def cmd_begin(args) -> int:
     if loop.get("status") == "open" and loop.get("run_id"):
         return _begin_rerun(args, loop["run_id"], ["note: begin on an open loop → treated as --rerun"])
     cfg = config.load(repo["root"])
+    extra = _owner_fields(args)
     snap = _snapshot(repo, sid)
     tree = snap["tree"]
     if snap["kind"] != "snapshot":
@@ -373,7 +430,8 @@ def cmd_begin(args) -> int:
     rd = state.run_dir(run_id)
     now = util.now_iso()
     ctx = {
-        "schema": 1, "run_id": run_id, "kind": "loop", "session_id": sid, "created_at": now,
+        "schema": 1, "run_id": run_id, "kind": "loop", "session_id": sid,
+        "caller_session_id": util.session_id_from_env() or sid, "created_at": now,
         "repo": {"key": repo["key"], "root": repo["root"], "slug": repo["slug"],
                  "branch": gitsnap.current_branch(repo), "head": gitsnap.resolve_commit(repo, "HEAD")},
         "target": {"spec": "session", "base_tree": base["tree"], "base_kind": base["kind"], "code_ref": "worktree",
@@ -385,7 +443,7 @@ def cmd_begin(args) -> int:
         "failed_attempts": 0, "inconclusive_streak": 0, "status": "open", "waived": [], "disputes": {},
         "user_notes": [], "flags": {"qa": args.qa, "review": args.review, "no_triage": bool(args.no_triage),
                                     "model": None, **_spec_flags(args)},
-        "browser_consent": None, "standalone": None,
+        "browser_consent": None, "standalone": None, **extra,
     }
     from . import prompts
 
@@ -404,11 +462,16 @@ def cmd_begin(args) -> int:
         rs2["loop"] = {"run_id": run_id, "status": "open", "attempt": 1, "failed_attempts": 0,
                        "inconclusive_streak": 0, "last_result": None, "inflight_since": None, "retro": "none",
                        "closed_at": None, "closed_reason": None, "last_status_line": None}
+        state.set_owner(rs2["loop"], ctx.get("owner"))
         state.save_session(st)
     _event(ctx, "begin", 1, kind="loop", files=summary["files"], added=summary["added"], removed=summary["removed"],
            prefilter=pf["decision"], tree=tree, base_kind=base["kind"], target="session")
     pf_line = ("triage" if pf["decision"] == "triage"
                else f"{pf['reason']} — reviewer only, no QA, no triage")
+    if ctx.get("owner"):
+        notes.append(f"owner: {ctx['owner']} · failures {_failures(ctx, cfg)}")
+    if ctx.get("design_refs"):
+        notes.append(f"design references: {len(ctx['design_refs'])} files (ux on)")
     _out([f"verify-loop · run {run_id} · attempt 1 · {repo['slug']} · {summary['files']} files, "
           f"+{summary['added']}/−{summary['removed']} · baseline: {base['kind']} @ {util.local_hhmm(base.get('at'))}",
           f"prefilter: {pf_line}"] + notes + _also_pending(st, others)
@@ -442,6 +505,9 @@ def _begin_rerun(args, run_id: str, notes: list[str]) -> int:
             flags[k] = getattr(args, k)
     if getattr(args, "no_triage", False):
         flags["no_triage"] = True
+    extra = {k: v for k, v in _owner_fields(args).items() if k != "owner"}
+    if "max_failed_attempts" in extra and getattr(args, "max_failed", None) is None:
+        extra.pop("max_failed_attempts")
     repo = _repo(ctx)
     cfg = _cfg(ctx)
     snap = _snapshot(repo, ctx.get("session_id"))
@@ -470,6 +536,7 @@ def _begin_rerun(args, run_id: str, notes: list[str]) -> int:
 
     def add(c):
         c["flags"] = flags
+        c.update(extra)
         c["attempts"].append({"n": n, "begin_at": now, "tree": tree, "prefilter": "rerun", "plan": None,
                               "judge": None, "result": None, "elapsed_s": None, "agents": {}})
     ctx = _update_ctx(run_id, add)
@@ -481,6 +548,7 @@ def _begin_rerun(args, run_id: str, notes: list[str]) -> int:
             if rs and (rs.get("loop") or {}).get("run_id") == run_id:
                 rs["loop"]["attempt"] = n
                 rs["loop"]["status"] = "open"
+                state.touch_owner(rs["loop"])
                 state.save_session(st)
     _event(ctx, "begin", n, kind="rerun", files=delta["files"], added=delta["added"], removed=delta["removed"],
            prefilter="rerun", tree=tree, base_kind=ctx["target"].get("base_kind"), target=ctx["target"].get("spec"))
@@ -488,7 +556,7 @@ def _begin_rerun(args, run_id: str, notes: list[str]) -> int:
     plan_, auth = planmod.build_rerun(rd, ctx, n, cfg, delta, project)
     _store_consent(ctx, plan_)
     _prepare(ctx, plan_, cfg, project, auth)
-    head = (f"verify-loop · run {run_id} · attempt {n} · failures {ctx.get('failed_attempts', 0)}/{_max_failed(cfg)} · "
+    head = (f"verify-loop · run {run_id} · attempt {n} · failures {_failures(ctx, cfg)} · "
             f"delta: {delta['files']} files, +{delta['added']}/−{delta['removed']}")
     _out([head] + notes + _plan_output(ctx, plan_, cfg, project, auth))
     return 0
@@ -584,7 +652,8 @@ def _begin_standalone(args) -> int:
     att.mkdir(parents=True, exist_ok=True)
     now = util.now_iso()
     ctx = {
-        "schema": 1, "run_id": run_id, "kind": "standalone", "session_id": sid, "created_at": now,
+        "schema": 1, "run_id": run_id, "kind": "standalone", "session_id": sid,
+        "caller_session_id": util.session_id_from_env() or sid, "created_at": now,
         "repo": {"key": repo["key"], "root": repo["root"], "slug": repo["slug"],
                  "branch": gitsnap.current_branch(repo), "head": gitsnap.resolve_commit(repo, "HEAD")},
         "target": {"spec": t["spec"], "base_tree": t["base"], "base_kind": t["kind"], "code_ref": t["code_ref"],
@@ -651,6 +720,18 @@ def validate_brief(text: str) -> None:
             raise Fail(f"brief must hold criteria and facts only, not the implementer's narrative: \"{ln.strip()}\"")
 
 
+DESIGN_HEADING = "## Design references"
+
+
+def _with_design_refs(text: str, refs: list[str] | None) -> str:
+    """The stored brief: the user's text (validated against BRIEF_MAX on its own) plus a `## Design references`
+    section with the run's mockups, unless the brief already has one."""
+    text = text if text.endswith("\n") else text + "\n"
+    if not refs or any(ln.strip() == DESIGN_HEADING for ln in text.splitlines()):
+        return text
+    return text + "\n" + DESIGN_HEADING + "\n" + "".join(f"- {r}\n" for r in refs)
+
+
 @_guard
 def cmd_brief(args) -> int:
     from . import plan as planmod
@@ -668,7 +749,7 @@ def cmd_brief(args) -> int:
     def upd(c):
         if args.app_url:
             c["app_url"] = args.app_url
-    util.atomic_write_text(rd / "brief.md", text if text.endswith("\n") else text + "\n")
+    util.atomic_write_text(rd / "brief.md", _with_design_refs(text, ctx.get("design_refs")))
     ctx = _update_ctx(args.run, upd)
     cfg = _cfg(ctx)
     project = _project(ctx, cfg)
@@ -1272,6 +1353,7 @@ def _apply_judge(ctx: dict, j: dict) -> dict:
                 lp.update(attempt=n, failed_attempts=j.get("failed_attempts", 0),
                           inconclusive_streak=j.get("inconclusive_streak", 0), last_result=result,
                           last_status_line=j.get("status_line"), inflight_since=None)
+                state.touch_owner(lp)
                 if esc:
                     lp["status"] = "escalated"
                 elif result == "pass":
@@ -1304,7 +1386,7 @@ def _judge(ctx: dict, n: int, cfg: dict, elapsed: float | None) -> dict:
     from . import verdict
 
     lp = cfg.get("loop") or {}
-    return verdict.judge_attempt(_rd(ctx), n, elapsed_s=elapsed, max_failed=int(lp.get("max_failed_attempts", 3)),
+    return verdict.judge_attempt(_rd(ctx), n, elapsed_s=elapsed, max_failed=_max_failed(cfg, ctx),
                                  max_inconclusive=int(lp.get("max_inconclusive_streak", 2)))
 
 
@@ -1431,7 +1513,7 @@ def cmd_decide(args) -> int:
                     rs["loop"].update(status="open", failed_attempts=0, inconclusive_streak=0)
                     state.save_session(st)
         _event(ctx, "decide", n, action="retry", ids=ids, note=note)
-        _out([f"verify-loop · decision: retry · failures reset to 0/{_max_failed(cfg)}"
+        _out([f"verify-loop · decision: retry · failures reset to {_failures({**ctx, 'failed_attempts': 0}, cfg)}"
               + (" · your note is added for the next agents" if note else ""),
               f"next: fix, then {_vl()} begin --rerun --run {run_id} --fix-notes - <<'EOF' … EOF"])
         return 0
@@ -1489,8 +1571,10 @@ def cmd_findings(args) -> int:
 
 
 def register(sub) -> None:
+    from .admin import SESSION_HELP
+
     def common(p):
-        p.add_argument("--session", default=None, help="session id (default: the platform's session env)")
+        p.add_argument("--session", default=None, help=SESSION_HELP)
         return p
 
     p = common(sub.add_parser("begin", help="start a verification loop (or a re-run / standalone run)"))
@@ -1505,6 +1589,11 @@ def register(sub) -> None:
         p.add_argument(f"--{s}", choices=("on", "off"), default=None,
                        help=f"force the {s} specialist on or off (default: repo `specialists.{s}`, else triage)")
     p.add_argument("--app-url", default=None)
+    p.add_argument("--max-failed", type=int, default=None, metavar="N",
+                   help="failed attempts before escalation for this run (0 = no limit; default: config "
+                        "loop.max_failed_attempts, 0 in a Verify orchestrator tab)")
+    p.add_argument("--mockups", action="append", default=None, metavar="DIR|FILE",
+                   help="design references (mockups) for this run: added to the brief, ux on (repeatable)")
     p.add_argument("--standalone", action="store_true")
     p.add_argument("--roles", default=None)
     p.add_argument("--target", default=None)
@@ -1563,7 +1652,7 @@ def register(sub) -> None:
     p.add_argument("action", choices=("retry", "waive", "accept", "stop"))
     p.add_argument("--run", required=True)
     p.add_argument("--ids", default=None)
-    p.add_argument("--note", default=None)
+    p.add_argument("--note", "--reason", dest="note", default=None, help="the user's words (kept in the run)")
     p.set_defaults(fn=cmd_decide)
 
     p = common(sub.add_parser("findings", help="re-print the report of an attempt"))

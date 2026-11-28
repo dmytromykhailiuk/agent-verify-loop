@@ -17,17 +17,25 @@ def _err(msg: str, code: int = 2) -> int:
     return code
 
 
-SESSION_HELP = ("session id (default: the platform's session env — $CLAUDE_CODE_SESSION_ID on Claude Code, "
+SESSION_ENV = "VLOOP_SESSION"
+SESSION_HELP = ("session id (default: $VLOOP_SESSION; in a Verify orchestrator tab of herdr-agents: "
+                "$HERDR_ROOT_SESSION_ID; else the platform's session env — $CLAUDE_CODE_SESSION_ID on Claude Code, "
                 "$CODEX_THREAD_ID on Codex; on Codex without it: the newest session whose cwd or tracked repo "
                 "contains the current directory)")
 
 
 def resolve_session(explicit: str | None = None, cwd: str | None = None) -> str | None:
-    """--session → the platform's session env → (Codex only) newest session state matching the cwd."""
+    """--session → $VLOOP_SESSION → the root session in a Verify orchestrator tab → the platform's session env →
+    (Codex only) newest session state matching the cwd."""
     from . import platforms
+    from .transports import herdr
 
     if explicit:
         return explicit
+    if os.environ.get(SESSION_ENV):
+        return os.environ[SESSION_ENV]
+    if herdr.verify_orchestrator() and os.environ.get("HERDR_ROOT_SESSION_ID"):
+        return os.environ["HERDR_ROOT_SESSION_ID"]
     plat = platforms.detect()
     sid = plat.session_id_from_env()
     if sid:
@@ -170,7 +178,7 @@ def status_text(st: dict | None, sid: str, pend: list[str], only: str | None = N
     if not st or not st.get("repos"):
         lines.append("no tracked changes in this session")
         return "\n".join(lines)
-    max_failed = int((config.load(st.get("cwd")).get("loop") or {}).get("max_failed_attempts", 3))
+    default_max = int((config.load(st.get("cwd")).get("loop") or {}).get("max_failed_attempts", 3))
     for k in sorted(st["repos"]):
         if only and k != only:
             continue
@@ -179,8 +187,14 @@ def status_text(st: dict | None, sid: str, pend: list[str], only: str | None = N
         line = (f"{rs.get('slug')}: {len(rs.get('touched') or [])} touched files · "
                 f"{'pending' if k in pend else 'clean'} · loop {loop.get('status') or 'idle'}")
         if loop.get("run_id"):
+            from . import verdict
+
+            ctx = state.load_context(loop["run_id"]) or {}
+            max_failed = ctx.get("max_failed_attempts", default_max)
             line += (f" · run {loop['run_id']} · attempt {loop.get('attempt') or 0} · "
-                     f"failures {loop.get('failed_attempts') or 0}/{max_failed}")
+                     f"failures {verdict.failures_text(loop.get('failed_attempts') or 0, max_failed)}")
+            if loop.get("owner"):
+                line += f" · owner {loop['owner']}"
         if loop.get("inflight_since"):
             line += f" · inflight since {util.local_hhmm(loop['inflight_since'])}"
         lines.append(line)

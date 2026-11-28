@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 — 2026-11-28
+
+- Verify orchestrator support (needs herdr-agents >= 0.2.0, INTEGRATION 3; with an older herdr-agents vloop warns and
+  falls back to the Agent tool, and `--kind verifier` is not passed). In a Verify orchestrator tab vloop uses the root
+  session (`--session`, `$VLOOP_SESSION`, `$HERDR_ROOT_SESSION_ID`, platform env), the Herdr transport also works at
+  depth >= 1, and reviewer, QA and retro agents launch with `--kind verifier`.
+- Loop owner: `begin` records `owner: verify-orchestrator`; the main gate does not block an owned open loop while the
+  owner is active (`gate.external_owner_ttl_min`, default 1440) and skips the retro reminder for it.
+- `vloop begin --max-failed N` (0 = no limit; default 0 for Verify orchestrator runs) and `--mockups DIR|FILE`
+  (design references appended to `brief.md`, ux specialist on). `vloop decide accept --reason` is an alias of `--note`.
+- Mockups reach reviewers, the ux agent and QA through the brief's `## Design references`: reviewers check UI code
+  against them, QA compares the running UI at `browser` scope.
+- Run contexts (`runs/<run>/context.json`) gain `caller_session_id`: the session that ran vloop (its platform
+  session env, else the run's session). `session_id` stays the root in a Verify orchestrator tab; headless agents
+  get `caller_session_id` as `VLOOP_PARENT_SESSION_ID`, so cost tools attribute them to the Verify orchestrator.
+- Child processes of vloop no longer inherit `HERDR_AGENT_READ_ONLY` and `HERDR_AGENT_MAY_DELEGATE`.
+- Without a Verify orchestrator nothing changes.
+
 ## 0.4.0 — 2026-11-21
 
 - Vault guardrails in review (agent-vault contract 2): reviewer and specialist tasks carry the conventions, accepted

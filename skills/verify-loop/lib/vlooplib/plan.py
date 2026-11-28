@@ -161,10 +161,13 @@ def _floors_flags(d: dict, cfg: dict, flags: dict, transport: str, notes: list[s
         notes.append("browser unavailable on the Agent-tool transport")
 
 
-def _setting(cfg: dict, flags: dict, s: str) -> tuple[str, str, str]:
-    """(auto | on | off, source, reason). Precedence: user flag > repo `specialists` > triage."""
+def _setting(cfg: dict, flags: dict, s: str, design: bool = False) -> tuple[str, str, str]:
+    """(auto | on | off, source, reason). Precedence: user flag > design references (ux) > repo `specialists` >
+    triage."""
     if flags.get(s) in ("on", "off"):
         return flags[s], "user", f"--{s} {flags[s]} (user flag)"
+    if s == "ux" and design:
+        return "on", "design", "design references (--mockups)"
     repo = (cfg.get("specialists") or {}).get(s)
     if repo in ("on", "off"):
         return repo, "repo", f"repo specialists.{s}={repo}"
@@ -172,13 +175,13 @@ def _setting(cfg: dict, flags: dict, s: str) -> tuple[str, str, str]:
 
 
 def _specialists(d: dict, cfg: dict, flags: dict, summary: dict, notes: list[str],
-                 keep_on: dict | None = None) -> None:
+                 keep_on: dict | None = None, design: bool = False) -> None:
     """Final run/off per specialist in d["spec"]. `keep_on`: specialist → focus for those an earlier attempt ran
     (re-runs only ratchet them on). UX on triage's word needs UI files and a UI spec that is not clear."""
     keep_on = keep_on or {}
     for s in SPECIALISTS:
         sp = d["spec"][s]
-        setting, source, why = _setting(cfg, flags, s)
+        setting, source, why = _setting(cfg, flags, s, design)
         tri_run = sp["run"]
         if setting == "on":
             if not tri_run:
@@ -394,7 +397,7 @@ def build_initial(run_dir: Path, ctx: dict, n: int, cfg: dict, summary: dict, pr
         source = "triage" if tri.get("source") == "triage" else "fallback"
     d = _draft(tri)
     _floors_flags(d, cfg, flags, ctx.get("transport") or "agent", notes)
-    _specialists(d, cfg, flags, summary, notes)
+    _specialists(d, cfg, flags, summary, notes, design=bool(ctx.get("design_refs")))
     plan = _new_plan(ctx, n, source, _roles(ctx, d, cfg, source), notes, d)
     apply_consent(ctx, plan, cfg)
     auth = finalize(plan, cfg, tri, ctx["repo"]["root"])
@@ -517,7 +520,7 @@ def build_rerun(run_dir: Path, ctx: dict, n: int, cfg: dict, delta: dict, projec
         source, d = "reused", prev_d
         notes.append(f"triage reused: {mreason}")
     _floors_flags(d, cfg, flags, ctx.get("transport") or "agent", notes)
-    _specialists(d, cfg, flags, summary, notes, keep_on=prev_on)
+    _specialists(d, cfg, flags, summary, notes, keep_on=prev_on, design=bool(ctx.get("design_refs")))
     roles = _roles(ctx, d, cfg, source)
     prev_states = {r: (info or {}).get("state") for r, info in (prev_judge.get("roles") or {}).items()}
     delta_code = any("docs" not in (r.get("flags") or []) for r in delta.get("rows") or [])
