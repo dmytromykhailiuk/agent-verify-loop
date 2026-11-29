@@ -452,6 +452,59 @@ class GateTest(HookCase):
         self.assertIsNone(self.stop(env=ENFORCE), "the Verify orchestrator runs the retro, not main")
         self.assertNotIn("retro_block", self.event_names("s1"))
 
+    def owner_agent(self, status: str | None, aid: str = "verify-1") -> dict:
+        d = self.tmp / "agents" / aid
+        if status is not None:
+            write(d / "meta.json", json.dumps({"id": aid, "status": status}))
+        return {"id": aid, "dir": str(d)}
+
+    def test_dead_owner_blocks_with_stale_reason(self):
+        self.touch()
+        self.set_loop(status="open", run_id="r1", attempt=1, last_result=None, owner="verify-orchestrator",
+                      owner_at=util.now_iso(), inflight_since=util.now_iso(), owner_agent=self.owner_agent("dead"))
+        out = self.stop(env=ENFORCE)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("run r1 belongs to verify-orchestrator, but its agent verify-1 is gone (status dead)",
+                      out["reason"])
+        self.assertIn("this session's changes are still unverified", out["reason"])
+        self.assertIn("restart the Verify orchestrator on run r1", out["reason"])
+        self.assertIn("brief/spawn/judge steps of run r1", out["reason"])
+        self.assertIn("skip --reason", out["reason"])
+        self.assertNotIn("decide accept|stop", out["reason"], "nothing judged yet: decide is not offered")
+        names = self.event_names("s1")
+        self.assertIn("gate_stale_owner", names)
+        self.assertNotIn("gate_wait", names)
+
+    def test_closed_owner_after_fail_offers_rerun_and_decide(self):
+        self.touch()
+        self.set_loop(status="open", run_id="r1", attempt=1, last_result="fail", owner="verify-orchestrator",
+                      owner_at=util.now_iso(), owner_agent=self.owner_agent("closed"))
+        out = self.stop(env=ENFORCE)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("(status closed)", out["reason"])
+        self.assertIn("begin --rerun --run r1 --fix-notes -", out["reason"])
+        self.assertIn("decide accept|stop --run r1", out["reason"])
+
+    def test_error_owner_warns_in_warn_mode(self):
+        self.touch()
+        self.set_loop(status="open", run_id="r1", attempt=1, owner="verify-orchestrator", owner_at=util.now_iso(),
+                      owner_agent=self.owner_agent("error"))
+        out = self.stop(env={"VERIFY_LOOP_MODE": "warn"})
+        self.assertIn("unverified changes", out["systemMessage"])
+        self.assertIn("gate_stale_owner", self.event_names("s1"))
+
+    def test_live_or_unknown_owner_still_waits(self):
+        self.touch()
+        for status in ("working", "idle", "blocked", "done", "api_error", None):
+            with self.subTest(status=status):
+                self.set_loop(status="open", run_id="r1", attempt=1, owner="verify-orchestrator",
+                              owner_at=util.now_iso(), owner_agent=self.owner_agent(status, f"a-{status}"))
+                self.assertIsNone(self.stop(env=ENFORCE))
+        self.set_loop(owner_agent={"id": "x", "dir": None})
+        self.assertIsNone(self.stop(env=ENFORCE))
+        self.assertNotIn("gate_stale_owner", self.event_names("s1"))
+        self.assertNotIn("gate_block", self.event_names("s1"))
+
 
 if __name__ == "__main__":
     unittest.main()

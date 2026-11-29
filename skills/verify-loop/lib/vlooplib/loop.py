@@ -178,6 +178,9 @@ def _owner_fields(args) -> dict:
     if herdr.verify_orchestrator():
         out["owner"] = herdr.OWNER
         out["max_failed_attempts"] = 0
+        agent = herdr.owner_agent()
+        if agent:
+            out["owner_agent"] = agent
     if getattr(args, "max_failed", None) is not None:
         if args.max_failed < 0:
             raise Fail("--max-failed must be >= 0 (0 = no limit)")
@@ -202,6 +205,12 @@ def _auth_for(ctx: dict, plan_: dict, cfg: dict) -> dict | None:
     return None
 
 
+def _owner_agent() -> dict | None:
+    from .transports import herdr
+
+    return herdr.owner_agent()
+
+
 def _set_inflight(ctx: dict, value: str | None) -> None:
     sid, key = ctx.get("session_id"), ctx["repo"]["key"]
     if ctx.get("kind") != "loop" or not sid:
@@ -212,6 +221,8 @@ def _set_inflight(ctx: dict, value: str | None) -> None:
         if not rs or (rs.get("loop") or {}).get("run_id") != ctx["run_id"]:
             return
         rs["loop"]["inflight_since"] = value
+        if value:
+            state.touch_owner(rs["loop"], _owner_agent())
         state.save_session(st)
 
 
@@ -462,7 +473,7 @@ def cmd_begin(args) -> int:
         rs2["loop"] = {"run_id": run_id, "status": "open", "attempt": 1, "failed_attempts": 0,
                        "inconclusive_streak": 0, "last_result": None, "inflight_since": None, "retro": "none",
                        "closed_at": None, "closed_reason": None, "last_status_line": None}
-        state.set_owner(rs2["loop"], ctx.get("owner"))
+        state.set_owner(rs2["loop"], ctx.get("owner"), ctx.get("owner_agent"))
         state.save_session(st)
     _event(ctx, "begin", 1, kind="loop", files=summary["files"], added=summary["added"], removed=summary["removed"],
            prefilter=pf["decision"], tree=tree, base_kind=base["kind"], target="session")
@@ -548,7 +559,7 @@ def _begin_rerun(args, run_id: str, notes: list[str]) -> int:
             if rs and (rs.get("loop") or {}).get("run_id") == run_id:
                 rs["loop"]["attempt"] = n
                 rs["loop"]["status"] = "open"
-                state.touch_owner(rs["loop"])
+                state.touch_owner(rs["loop"], _owner_agent())
                 state.save_session(st)
     _event(ctx, "begin", n, kind="rerun", files=delta["files"], added=delta["added"], removed=delta["removed"],
            prefilter="rerun", tree=tree, base_kind=ctx["target"].get("base_kind"), target=ctx["target"].get("spec"))
@@ -1353,7 +1364,7 @@ def _apply_judge(ctx: dict, j: dict) -> dict:
                 lp.update(attempt=n, failed_attempts=j.get("failed_attempts", 0),
                           inconclusive_streak=j.get("inconclusive_streak", 0), last_result=result,
                           last_status_line=j.get("status_line"), inflight_since=None)
-                state.touch_owner(lp)
+                state.touch_owner(lp, _owner_agent())
                 if esc:
                     lp["status"] = "escalated"
                 elif result == "pass":

@@ -110,6 +110,38 @@ class AdminTest(EnvCase):
         self.assertEqual(self.vloop("pending", env=S1).stdout.strip(), f"{self.root}\t1\topen")
         self.assertEqual(json.loads(self.vloop("pending", "--json", env=S1).stdout)[0]["touched"], 1)
 
+    def test_status_stale_owner(self):
+        self.touch()
+        agent_dir = self.tmp / "agents" / "verify-1"
+        p = self.state / "sessions" / "s1.json"
+
+        def set_loop(**kv):
+            st = json.loads(p.read_text())
+            next(iter(st["repos"].values()))["loop"].update(kv)
+            p.write_text(json.dumps(st))
+
+        def stale_lines():
+            return [ln for ln in self.vloop("status", env=S1).stdout.splitlines() if ln.startswith("  stale: ")]
+
+        write(agent_dir / "meta.json", json.dumps({"id": "verify-1", "status": "working"}))
+        set_loop(run_id="r1", status="open", attempt=1, last_result="fail", owner="verify-orchestrator",
+                 owner_at=util.now_iso(), owner_agent={"id": "verify-1", "dir": str(agent_dir)})
+        self.assertEqual(stale_lines(), [])
+        write(agent_dir / "meta.json", json.dumps({"id": "verify-1", "status": "dead"}))
+        lines = stale_lines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("  stale: owner agent verify-1 is gone (status dead); the Stop gate "
+                                            "treats the run as unowned. Ask the user: restart the Verify "
+                                            "orchestrator on run r1"), lines[0])
+        self.assertIn("begin --rerun --run r1 --fix-notes -", lines[0])
+        self.assertIn("decide accept|stop --run r1", lines[0])
+        write(agent_dir / "meta.json", json.dumps({"id": "verify-1", "status": "working"}))
+        set_loop(owner_at="2020-01-01T00:00:00.000Z")
+        lines = stale_lines()
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r"^  stale: owner silent since \d\d:\d\d \(longer than "
+                                   r"gate.external_owner_ttl_min\); the Stop gate treats the run as unowned\. ")
+
     def test_mode(self):
         self.assertEqual(self.vloop("mode").stdout.strip(), "gate: warn (source: defaults)")
         self.assertEqual(self.vloop("mode", "enforce").stdout.strip(), "gate: warn → enforce")

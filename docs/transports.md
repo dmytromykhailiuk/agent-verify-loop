@@ -117,7 +117,10 @@ home. Its `herdr-agent version --json` must report `integration` ≥ 1; otherwis
 - **Verify orchestrator.** Its loop runs on behalf of the root session (`HERDR_ROOT_SESSION_ID`, or `VLOOP_SESSION`)
   and records `owner: "verify-orchestrator"` in the run's `context.json`; the main session's Stop gate then waits
   (`gate_wait`, reason `external-owner`) instead of blocking, for up to `gate.external_owner_ttl_min` minutes since
-  the owner was last active. The run remembers its transport, and the retro reuses it while it is still available.
+  the owner was last active. The run also records the owner agent (`owner_agent: {id, dir}`); when that agent's
+  `meta.json` says `dead`, `closed` or `error`, the gate stops waiting at once and blocks or warns as for an unowned
+  run, naming the stale run and how to resume or close it (`vloop status` shows the same `stale:` line). The run
+  remembers its transport, and the retro reuses it while it is still available.
 - **Spawning.** `begin` prints one `vloop spawn <role> --run <id>` line per role that runs (`reviewer`, any specialist
   `security`/`perf`/`ux`, `qa`). Run each as its own background Bash call; the tab closes when the agent finishes.
 - **Dialogs.** A folder-trust or permission dialog in a tab makes `spawn` exit 3 with the screen snapshot. Show it to

@@ -116,25 +116,48 @@ def _new_loop() -> dict:
         "last_status_line": None,
         "owner": None,
         "owner_at": None,
+        "owner_agent": None,
     }
 
 
-def set_owner(loop: dict, owner: str | None) -> None:
+def set_owner(loop: dict, owner: str | None, agent: dict | None = None) -> None:
     """Mirror of the run's `ctx["owner"]` (an external loop owner, e.g. the Verify orchestrator); `owner_at` is the
-    last activity of that owner and starts the gate's `external_owner_ttl_min`."""
+    last activity of that owner and starts the gate's `external_owner_ttl_min`; `owner_agent` (`{id, dir}`) names the
+    owner's agent so the gate can tell when it is gone."""
     loop["owner"] = owner or None
     loop["owner_at"] = util.now_iso() if owner else None
+    loop["owner_agent"] = agent if owner and agent else None
 
 
-def touch_owner(loop: dict) -> None:
+def touch_owner(loop: dict, agent: dict | None = None) -> None:
     if loop.get("owner"):
         loop["owner_at"] = util.now_iso()
+        if agent:
+            loop["owner_agent"] = agent
+
+
+OWNER_GONE = ("dead", "closed", "error")
+
+
+def owner_gone(loop: dict | None) -> str | None:
+    """The status of an owner agent known to be gone (its meta.json says dead/closed/error), else None. A missing
+    agent dir is no proof: the parent removes a finished owner's dir when it closes its tab."""
+    loop = loop or {}
+    agent = loop.get("owner_agent")
+    d = agent.get("dir") if isinstance(agent, dict) else None
+    if not loop.get("owner") or not d:
+        return None
+    meta = util.read_json(Path(d) / "meta.json", None)
+    status = meta.get("status") if isinstance(meta, dict) else None
+    return status if status in OWNER_GONE else None
 
 
 def owner_active(loop: dict | None, ttl_s: float, now: float | None = None) -> bool:
-    """An open loop whose external owner was active within `ttl_s` (<= 0: no expiry)."""
+    """An open loop whose external owner was active within `ttl_s` (<= 0: no expiry) and is not known to be gone."""
     loop = loop or {}
     if not loop.get("owner") or loop.get("status") not in OPEN or not loop.get("run_id"):
+        return False
+    if owner_gone(loop):
         return False
     if ttl_s <= 0:
         return True

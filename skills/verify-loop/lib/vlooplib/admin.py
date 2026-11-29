@@ -169,6 +169,18 @@ def _days(d: str | None):
         return None
 
 
+def _stale_owner(loop: dict, ttl_s: float) -> str | None:
+    if not loop.get("owner") or loop.get("status") not in state.OPEN or not loop.get("run_id"):
+        return None
+    gone = state.owner_gone(loop)
+    if gone:
+        return f"owner agent {(loop.get('owner_agent') or {}).get('id') or '?'} is gone (status {gone})"
+    if not state.owner_active(loop, ttl_s):
+        return (f"owner silent since {util.local_hhmm(loop.get('owner_at'))} (longer than "
+                f"gate.external_owner_ttl_min)")
+    return None
+
+
 def status_text(st: dict | None, sid: str, pend: list[str], only: str | None = None) -> str:
     mode, source = config.gate_mode(None)
     uc = config.user_config()
@@ -178,7 +190,9 @@ def status_text(st: dict | None, sid: str, pend: list[str], only: str | None = N
     if not st or not st.get("repos"):
         lines.append("no tracked changes in this session")
         return "\n".join(lines)
-    default_max = int((config.load(st.get("cwd")).get("loop") or {}).get("max_failed_attempts", 3))
+    cfg = config.load(st.get("cwd"))
+    default_max = int((cfg.get("loop") or {}).get("max_failed_attempts", 3))
+    owner_ttl = float((cfg.get("gate") or {}).get("external_owner_ttl_min", 1440)) * 60
     for k in sorted(st["repos"]):
         if only and k != only:
             continue
@@ -198,6 +212,11 @@ def status_text(st: dict | None, sid: str, pend: list[str], only: str | None = N
         if loop.get("inflight_since"):
             line += f" · inflight since {util.local_hhmm(loop['inflight_since'])}"
         lines.append(line)
+        stale = _stale_owner(loop, owner_ttl)
+        if stale:
+            from .hooks import stale_owner_steps
+
+            lines.append(f"  stale: {stale}; the Stop gate treats the run as unowned. {stale_owner_steps(loop)}")
         if loop.get("last_status_line"):
             lines.append(f"  last: {loop['last_status_line']}")
     return "\n".join(lines)

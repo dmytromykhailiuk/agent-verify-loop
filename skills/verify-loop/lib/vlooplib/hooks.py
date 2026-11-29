@@ -428,13 +428,33 @@ def _files_piece(rs: dict) -> str:
     return f"{rs.get('slug')}: {len(t)} files ({util.fmt_paths(t)})"
 
 
+def stale_owner_steps(loop: dict) -> str:
+    """What main can do with an open run whose external owner is gone or silent past the TTL."""
+    run_id = loop.get("run_id")
+    if loop.get("last_result") in ("fail", "inconclusive"):
+        here = f"{_vl()} begin --rerun --run {run_id} --fix-notes - (after fixing the findings: {_vl()} findings --run {run_id})"
+    else:
+        here = f"the brief/spawn/judge steps of run {run_id} ({_vl()} status shows where it stopped)"
+    close = f"{_vl()} skip --reason \"<the user's words>\""
+    if loop.get("last_result") == "fail":
+        close = f"{_vl()} decide accept|stop --run {run_id} --reason \"<the user's words>\", or " + close
+    return (f"Ask the user: restart the Verify orchestrator on run {run_id}, continue it here ({here}), or close it "
+            f"({close}).")
+
+
 def gate_reason(st: dict, keys: list[str]) -> str:
     sentences, need_instr = [], False
     for k in keys:
         rs = st["repos"][k]
         loop = rs.get("loop") or {}
         run_id = loop.get("run_id")
-        if loop.get("status") in state.OPEN and run_id and loop.get("owner"):
+        gone = state.owner_gone(loop) if loop.get("status") in state.OPEN and run_id else None
+        if gone:
+            agent = (loop.get("owner_agent") or {}).get("id") or "?"
+            sentences.append(
+                f"run {run_id} belongs to {loop['owner']}, but its agent {agent} is gone (status {gone}), so the run "
+                f"is stale and this session's changes are still unverified. {stale_owner_steps(loop)}")
+        elif loop.get("status") in state.OPEN and run_id and loop.get("owner"):
             sentences.append(
                 f"run {run_id} belongs to {loop['owner']} (its Herdr tab), but the owner has been silent longer "
                 f"than gate.external_owner_ttl_min (last activity {util.local_hhmm(loop.get('owner_at'))}). Ask the "
@@ -595,6 +615,9 @@ def _gate(st: dict, sid: str, mode: str, payload: dict) -> dict | None:
             return None
     ttl = float(gate_cfg.get("inflight_ttl_min", 60)) * 60
     for k in pend:
+        if state.owner_gone(st["repos"][k].get("loop")):
+            state.append_event(sid, "gate_stale_owner", repo=k, run=(st["repos"][k].get("loop") or {}).get("run_id"))
+            continue
         t = util.parse_iso((st["repos"][k].get("loop") or {}).get("inflight_since"))
         if t is not None and now - t < ttl:
             state.append_event(sid, "gate_wait", repo=k, reason="inflight")

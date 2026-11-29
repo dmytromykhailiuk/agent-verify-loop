@@ -789,6 +789,33 @@ class VerifyOrchestratorLoopTest(h.Case):
         self.assertEqual((rs["loop"]["status"], rs["loop"]["retro"]), ("accepted", "pending"))
         self.assertIsNone(self.main_stop(), "accept closed the root session's loop; no retro block for main")
 
+    def test_dead_owner_agent_unblocks_main_and_a_new_owner_reclaims(self):
+        first = self.tmp / "agents" / "verify-1"
+        h.write(first / "meta.json", json.dumps({"id": "verify-1", "status": "working"}))
+        h.os.environ.update({"HERDR_AGENT_ID": "verify-1", "HERDR_AGENT_DIR": str(first)})
+        rid, _ = self.begin(self.root, "--qa", "none")
+        self.assertEqual(self.ctx(rid)["owner_agent"], {"id": "verify-1", "dir": str(first)})
+        self.assertEqual(self.loop_state(self.root)["loop"]["owner_agent"], {"id": "verify-1", "dir": str(first)})
+        self.assertIsNone(self.main_stop(), "a live owner: main waits")
+
+        h.write(first / "meta.json", json.dumps({"id": "verify-1", "status": "dead"}))
+        h.os.environ["VERIFY_LOOP_MODE"] = "enforce"
+        self.main_env["VERIFY_LOOP_MODE"] = "enforce"
+        out = self.main_stop()
+        self.assertEqual(out["decision"], "block")
+        self.assertIn(f"run {rid} belongs to verify-orchestrator, but its agent verify-1 is gone (status dead)",
+                      out["reason"])
+        self.assertIn("gate_stale_owner", [e["event"] for e in self.events()])
+
+        second = self.tmp / "agents" / "verify-2"
+        h.write(second / "meta.json", json.dumps({"id": "verify-2", "status": "working"}))
+        h.os.environ.update({"HERDR_AGENT_ID": "verify-2", "HERDR_AGENT_DIR": str(second)})
+        self.triage_output("checks")
+        self.brief(rid)
+        self.fail_attempt(rid, 1)
+        self.assertEqual(self.loop_state(self.root)["loop"]["owner_agent"], {"id": "verify-2", "dir": str(second)})
+        self.assertIsNone(self.main_stop(), "the restarted orchestrator re-claimed the run")
+
     def test_explicit_max_failed_beats_the_owner_default(self):
         rid, out = self.begin(self.root, "--qa", "none", "--max-failed", "2")
         self.assertEqual(self.ctx(rid)["max_failed_attempts"], 2)

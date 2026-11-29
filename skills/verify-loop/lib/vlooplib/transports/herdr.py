@@ -52,6 +52,14 @@ def verify_orchestrator() -> bool:
     return os.environ.get("HERDR_ENV") == "1" and depth() >= 1 and kind() == VERIFY_KIND and _claude()
 
 
+def owner_agent() -> dict | None:
+    """The Verify orchestrator's own herdr-agents id and agent dir (`meta.json` there tells when it is gone)."""
+    aid = os.environ.get("HERDR_AGENT_ID")
+    if not aid or not verify_orchestrator():
+        return None
+    return {"id": aid, "dir": os.environ.get("HERDR_AGENT_DIR") or None}
+
+
 def _executable(path: str | None) -> str | None:
     if not path:
         return None

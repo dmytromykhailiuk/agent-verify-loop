@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.1 — 2026-11-29
+
+- A run owned by a Verify orchestrator whose agent is gone no longer keeps the main gate waiting until
+  `gate.external_owner_ttl_min` expires. `begin` records the owner agent (`owner_agent: {id, dir}` from
+  `HERDR_AGENT_ID`/`HERDR_AGENT_DIR`) in the run and the session loop; `begin --rerun`, `brief`/`spawn` and `judge`
+  re-claim the run for a restarted orchestrator. When the agent's `meta.json` says `dead`, `closed` or `error`, the
+  Stop gate treats the run as unowned and stale (event `gate_stale_owner`, the inflight wait is skipped too) and falls
+  back to the normal warn/block path. A missing agent dir does not count as gone.
+- The gate reason for a stale owned run names the gone agent and lists the exact ways out: restart the Verify
+  orchestrator, continue the run here (`vloop begin --rerun …` after a judged FAIL/INCONCLUSIVE, else the
+  brief/spawn/judge steps), or close it (`vloop decide accept|stop` after a judged FAIL, or `vloop skip`).
+- `vloop status` shows a `stale:` line for an open owned run whose owner agent is gone or silent longer than
+  `gate.external_owner_ttl_min`, with the same steps.
+
 ## 0.5.0 — 2026-11-28
 
 - Verify orchestrator support (needs herdr-agents >= 0.2.0, INTEGRATION 3; with an older herdr-agents vloop warns and
