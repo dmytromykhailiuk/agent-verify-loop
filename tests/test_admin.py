@@ -131,8 +131,8 @@ class AdminTest(EnvCase):
         lines = stale_lines()
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("  stale: owner agent verify-1 is gone (status dead); the Stop gate "
-                                            "treats the run as unowned. Ask the user: restart the Verify "
-                                            "orchestrator on run r1"), lines[0])
+                                            "treats the run as unowned. Ask the user which to do: (1) restart "
+                                            "the Verify orchestrator"), lines[0])
         self.assertIn("begin --rerun --run r1 --fix-notes -", lines[0])
         self.assertIn("decide accept|stop --run r1", lines[0])
         write(agent_dir / "meta.json", json.dumps({"id": "verify-1", "status": "working"}))

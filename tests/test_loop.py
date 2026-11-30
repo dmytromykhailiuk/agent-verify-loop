@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "wp2"))
 import wp2helpers as h  # noqa: E402
 from wp2helpers import VL  # noqa: E402
+from vlooplib import util  # noqa: E402
 
 
 class BeginTest(h.Case):
@@ -80,9 +81,10 @@ class BeginTest(h.Case):
         _escalate(self, root, rid)
         rc, out, err = self.vl("begin", cwd=root)
         self.assertEqual(rc, 2)
-        self.assertIn(f"run {rid} is escalated: ask the user, then vloop decide", err)
+        self.assertIn(f"run {rid} is escalated: ask the user, then {util.vloop_cli()} decide", err)
         rc, _, err = self.vl("begin", "--rerun", "--run", rid, cwd=root)
         self.assertEqual(rc, 2)
+        self.assertIn(f"run {rid} is escalated: ask the user, then {util.vloop_cli()} decide", err)
 
 
 class BriefTest(h.Case):

@@ -391,7 +391,7 @@ def cmd_begin(args) -> int:
     rs = (st.get("repos") or {}).get(repo["key"]) or {}
     loop = rs.get("loop") or {}
     if loop.get("status") == "escalated":
-        raise Fail(f"run {loop.get('run_id')} is escalated: ask the user, then vloop decide …")
+        raise Fail(f"run {loop.get('run_id')} is escalated: ask the user, then {_vl()} decide …")
     if loop.get("status") == "open" and loop.get("run_id"):
         return _begin_rerun(args, loop["run_id"], ["note: begin on an open loop → treated as --rerun"])
     cfg = config.load(repo["root"])
@@ -500,7 +500,7 @@ def _begin_rerun(args, run_id: str, notes: list[str]) -> int:
     if ctx.get("kind") != "loop":
         raise Fail(f"run {run_id} is a {ctx.get('kind')} run; only verification loops have re-runs")
     if ctx.get("status") == "escalated":
-        raise Fail(f"run {run_id} is escalated: ask the user, then vloop decide …")
+        raise Fail(f"run {run_id} is escalated: ask the user, then {_vl()} decide …")
     if ctx.get("status") != "open":
         raise Fail(f"run {run_id} is {ctx.get('status')}")
     prev = _n(ctx)

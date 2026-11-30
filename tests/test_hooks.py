@@ -8,6 +8,7 @@ import time
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import helpers  # noqa: E402,F401
@@ -15,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "wp1"))
 
 from wp1helpers import FIXTURES, EnvCase, git, write  # noqa: E402
 
-from vlooplib import util  # noqa: E402
+from vlooplib import hooks, util  # noqa: E402
 
 ENFORCE = {"VERIFY_LOOP_MODE": "enforce"}
 
@@ -245,7 +246,7 @@ class GateTest(HookCase):
         self.assertNotIn("decision", out)
         self.assertEqual(out["systemMessage"],
                          f"⚠ verify-loop: unverified changes in {self.slug} (1 files); the gate stopped blocking after "
-                         f"2 attempts. Run /verify-loop or vloop skip --reason \"…\".")
+                         f"2 attempts. Run /verify-loop or {util.vloop_cli()} skip --reason \"…\".")
         names = self.event_names("s1")
         self.assertEqual(names.count("gate_block"), 2)
         self.assertEqual(names.count("gate_ignored"), 1)
@@ -467,8 +468,9 @@ class GateTest(HookCase):
         self.assertIn("run r1 belongs to verify-orchestrator, but its agent verify-1 is gone (status dead)",
                       out["reason"])
         self.assertIn("this session's changes are still unverified", out["reason"])
-        self.assertIn("restart the Verify orchestrator on run r1", out["reason"])
-        self.assertIn("brief/spawn/judge steps of run r1", out["reason"])
+        self.assertIn("(1) restart the Verify orchestrator: the main session runs `", out["reason"])
+        self.assertIn("Continue vloop run r1 …", out["reason"])
+        self.assertIn("then its brief/spawn/judge steps", out["reason"])
         self.assertIn("skip --reason", out["reason"])
         self.assertNotIn("decide accept|stop", out["reason"], "nothing judged yet: decide is not offered")
         names = self.event_names("s1")
@@ -484,6 +486,17 @@ class GateTest(HookCase):
         self.assertIn("(status closed)", out["reason"])
         self.assertIn("begin --rerun --run r1 --fix-notes -", out["reason"])
         self.assertIn("decide accept|stop --run r1", out["reason"])
+
+    def test_gone_owner_gate_reason_names_restart_and_vloop_path(self):
+        self.touch()
+        self.set_loop(status="open", run_id="r1", attempt=1, last_result="fail", owner="verify-orchestrator",
+                      owner_at=util.now_iso(), owner_agent=self.owner_agent("dead"))
+        reason = self.stop(env=ENFORCE)["reason"]
+        self.assertIn("(1) restart the Verify orchestrator", reason)
+        self.assertIn("run verify --agent herdr-agents:verify-orchestrator --kind verify --prompt", reason)
+        self.assertIn(f"{util.vloop_cli()} begin --rerun --run r1 --fix-notes -", reason)
+        self.assertIn(f"{util.vloop_cli()} skip --reason", reason)
+        self.assertIn(f"{util.vloop_cli()} decide accept|stop --run r1", reason)
 
     def test_error_owner_warns_in_warn_mode(self):
         self.touch()
@@ -504,6 +517,79 @@ class GateTest(HookCase):
         self.assertIsNone(self.stop(env=ENFORCE))
         self.assertNotIn("gate_stale_owner", self.event_names("s1"))
         self.assertNotIn("gate_block", self.event_names("s1"))
+
+
+def _max_bracket_depth(text: str) -> int:
+    depth = peak = 0
+    for ch in text:
+        if ch in "([{":
+            depth += 1
+            peak = max(peak, depth)
+        elif ch in ")]}":
+            depth -= 1
+    return peak
+
+
+class StaleOwnerStepsTest(unittest.TestCase):
+    def steps(self, **loop):
+        return hooks.stale_owner_steps({"run_id": "r9", **loop})
+
+    def check_common(self, text):
+        self.assertIn("(1) restart the Verify orchestrator: the main session runs `", text)
+        self.assertIn("run verify --agent herdr-agents:verify-orchestrator --kind verify --prompt "
+                      "\"Continue vloop run r9 …\"`", text)
+        self.assertIn(f"(2) continue it here: `{util.vloop_cli()} status` shows where run r9 stopped", text)
+        self.assertIn(f"(3) close it: `{util.vloop_cli()} skip --reason \"<the user's words>\"`", text)
+        self.assertLessEqual(_max_bracket_depth(text), 1, text)
+
+    def test_no_result_yet(self):
+        text = self.steps(last_result=None)
+        self.check_common(text)
+        self.assertNotIn("--rerun", text)
+        self.assertNotIn("decide", text)
+
+    def test_inconclusive(self):
+        text = self.steps(last_result="inconclusive")
+        self.check_common(text)
+        self.assertIn(f"`{util.vloop_cli()} begin --rerun --run r9 --fix-notes -` after "
+                      f"`{util.vloop_cli()} findings --run r9`", text)
+        self.assertNotIn("decide", text)
+
+    def test_fail_adds_decide(self):
+        text = self.steps(last_result="fail")
+        self.check_common(text)
+        self.assertIn(f"`{util.vloop_cli()} begin --rerun --run r9 --fix-notes -`", text)
+        self.assertIn(f"(fail: also `{util.vloop_cli()} decide accept|stop --run r9 --reason …`)", text)
+
+    def test_herdr_agent_resolved_path(self):
+        with mock.patch("vlooplib.transports.herdr.herdr_agent", return_value="/opt/herdr agent/bin/herdr-agent"):
+            text = self.steps(last_result=None)
+        self.assertIn("runs `/opt/herdr agent/bin/herdr-agent run verify --agent", text)
+        self.assertNotIn("$HERDR_AGENT", text)
+
+    def test_herdr_agent_falls_back_to_env_name(self):
+        with mock.patch("vlooplib.transports.herdr.herdr_agent", return_value=None):
+            text = self.steps(last_result=None)
+        self.assertIn("runs `$HERDR_AGENT run verify --agent", text)
+
+    def test_herdr_agent_lookup_error_falls_back(self):
+        with mock.patch("vlooplib.transports.herdr.herdr_agent", side_effect=OSError("boom")):
+            text = self.steps(last_result=None)
+        self.assertIn("runs `$HERDR_AGENT run verify --agent", text)
+
+    def test_vloop_path_with_space_is_intact(self):
+        with mock.patch.object(util, "vloop_cli", return_value="~/My Plugins/verify loop/bin/vloop"):
+            text = self.steps(last_result="fail")
+            ignored = hooks.ignored_msg({"repos": {"k": {"slug": "s", "touched": ["a"]}}}, ["k"], 2)
+        self.assertIn("`~/My Plugins/verify loop/bin/vloop status`", text)
+        self.assertIn("`~/My Plugins/verify loop/bin/vloop skip --reason", text)
+        self.assertIn("or ~/My Plugins/verify loop/bin/vloop skip --reason", ignored)
+
+
+class IgnoredMsgTest(unittest.TestCase):
+    def test_names_vloop_path(self):
+        msg = hooks.ignored_msg({"repos": {"k": {"slug": "s", "touched": ["a"]}}}, ["k"], 2)
+        self.assertIn(f"Run /verify-loop or {util.vloop_cli()} skip --reason", msg)
 
 
 if __name__ == "__main__":

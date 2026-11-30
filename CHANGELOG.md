@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 — 2026-11-30
+
+- The stale-owner steps (Stop gate reason and `vloop status` `stale:` line) are now flat text: "Ask the user which
+  to do: (1) restart the Verify orchestrator: … (2) continue it here: … (3) close it: …". Option 1 carries a runnable
+  `herdr-agent` restart command (absolute CLI path or `$HERDR_AGENT`) and the others the full vloop CLI path.
+- The "ignored" gate message and the escalation `Fail` messages print the full vloop CLI path instead of the bare
+  `vloop`, so they can be copied and run from any shell. Gate decisions are unchanged.
+
 ## 0.5.1 — 2026-11-29
 
 - A run owned by a Verify orchestrator whose agent is gone no longer keeps the main gate waiting until

@@ -428,18 +428,32 @@ def _files_piece(rs: dict) -> str:
     return f"{rs.get('slug')}: {len(t)} files ({util.fmt_paths(t)})"
 
 
+def _herdr_agent_cmd() -> str:
+    try:
+        from .transports import herdr
+
+        return herdr.herdr_agent() or "$HERDR_AGENT"
+    except Exception:
+        return "$HERDR_AGENT"
+
+
 def stale_owner_steps(loop: dict) -> str:
     """What main can do with an open run whose external owner is gone or silent past the TTL."""
     run_id = loop.get("run_id")
+    vl = _vl()
+    restart = (f"(1) restart the Verify orchestrator: the main session runs `{_herdr_agent_cmd()} run verify --agent "
+               f"herdr-agents:verify-orchestrator --kind verify --prompt \"Continue vloop run {run_id} …\"`")
     if loop.get("last_result") in ("fail", "inconclusive"):
-        here = f"{_vl()} begin --rerun --run {run_id} --fix-notes - (after fixing the findings: {_vl()} findings --run {run_id})"
+        here = (f"(2) continue it here: `{vl} status` shows where run {run_id} stopped, then its brief/spawn/judge "
+                f"steps (fail/inconclusive: `{vl} begin --rerun --run {run_id} --fix-notes -` after "
+                f"`{vl} findings --run {run_id}`)")
     else:
-        here = f"the brief/spawn/judge steps of run {run_id} ({_vl()} status shows where it stopped)"
-    close = f"{_vl()} skip --reason \"<the user's words>\""
+        here = (f"(2) continue it here: `{vl} status` shows where run {run_id} stopped, then its brief/spawn/judge "
+                f"steps")
+    close = f"(3) close it: `{vl} skip --reason \"<the user's words>\"`"
     if loop.get("last_result") == "fail":
-        close = f"{_vl()} decide accept|stop --run {run_id} --reason \"<the user's words>\", or " + close
-    return (f"Ask the user: restart the Verify orchestrator on run {run_id}, continue it here ({here}), or close it "
-            f"({close}).")
+        close += f" (fail: also `{vl} decide accept|stop --run {run_id} --reason …`)"
+    return f"Ask the user which to do: {restart}; {here}; {close}."
 
 
 def gate_reason(st: dict, keys: list[str]) -> str:
@@ -494,7 +508,7 @@ def warn_msg(st: dict, keys: list[str]) -> str:
 
 def ignored_msg(st: dict, keys: list[str], max_blocks: int) -> str:
     return (f"⚠ verify-loop: unverified changes in {_slug_files(st, keys)}; the gate stopped blocking after "
-            f"{max_blocks} attempts. Run /verify-loop or vloop skip --reason \"…\".")
+            f"{max_blocks} attempts. Run /verify-loop or {_vl()} skip --reason \"…\".")
 
 
 def retro_reason(run_id: str) -> str:
