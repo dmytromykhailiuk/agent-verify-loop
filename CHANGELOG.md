@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.3 — 2026-12-06
+
+- Linked git worktrees: the repo record now carries `main_root` (realpath of the first `git worktree list` entry,
+  else the parent of a `.git` common dir). The repo key and slug are unchanged, and state written before this
+  version, which has no `main_root`, is still read.
+- A `.agent-verify-loop.local.json` or `.agent-verify-loop.json` missing from a linked worktree's root is read from
+  `main_root`, so the personal config of the main checkout keeps applying; the brief's repo-config text lists it too, labelled
+  as coming from the main checkout.
+- `vloop status --json` returns `main_root` in every `repos` entry.
+
 ## 0.5.2 — 2026-11-30
 
 - The stale-owner steps (Stop gate reason and `vloop status` `stale:` line) are now flat text: "Ask the user which

@@ -91,7 +91,17 @@ def data_dir() -> Path:
 
 def repo_config_paths(repo: str | Path) -> list[Path]:
     root = Path(repo)
-    return [root / REPO_CONFIG_LOCAL, root / REPO_CONFIG, root / LEGACY_REPO_CONFIG]
+    local, shared = root / REPO_CONFIG_LOCAL, root / REPO_CONFIG
+    if not (local.is_file() and shared.is_file()) and (root / ".git").is_file():
+        from . import gitsnap
+
+        main = gitsnap.main_root_of(root)
+        if main and os.path.realpath(root) != main:
+            if not local.is_file():
+                local = Path(main) / REPO_CONFIG_LOCAL
+            if not shared.is_file():
+                shared = Path(main) / REPO_CONFIG
+    return [local, shared, root / LEGACY_REPO_CONFIG]
 
 
 def tilde(path: str | Path) -> str:

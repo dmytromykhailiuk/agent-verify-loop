@@ -173,7 +173,9 @@ Effective config = defaults ⊕ user config ⊕ repo config (allowed keys only) 
   (shared); the legacy `.claude/verify.json` is still read. `vloop repo-config init` creates one. Repo keys:
   `enabled`, `commands` (typecheck/lint/test commands with `{project}`/`{files}`), `app` (URL, start command),
   `auth`, `floors` (minimum QA scope / review tier), `specialists` (`{"security": "auto|on|off", "perf": …, "ux": …}`),
-  `*_globs` (including `security_globs`), `notes`.
+  `*_globs` (including `security_globs`), `notes`. In a linked git worktree, a `.agent-verify-loop.local.json` or
+  `.agent-verify-loop.json` missing from the worktree root is read from the main checkout; `vloop status --json`
+  reports each repo's `main_root`.
 - **State**: `${XDG_STATE_HOME:-~/.local/state}/agent-verify-loop` (`VERIFY_STATE_DIR`). **Data** (browser toolbox,
   `installed.json`): `${XDG_DATA_HOME:-~/.local/share}/agent-verify-loop`.
 

@@ -33,15 +33,20 @@ def user_config() -> dict:
     return d if isinstance(d, dict) else {}
 
 
-def repo_config_files(repo_root: str | Path | None) -> list[Path]:
+def repo_config_sources(repo_root: str | Path | None) -> list[Path]:
     if not repo_root:
         return []
     return [p for p in paths.repo_config_paths(repo_root) if p.is_file()]
 
 
+def repo_config_files(repo_root: str | Path | None) -> list[Path]:
+    root = Path(repo_root) if repo_root else None
+    return [p for p in repo_config_sources(repo_root) if root in p.parents]
+
+
 def repo_config_raw(repo_root: str | Path | None) -> dict:
     merged: dict = {}
-    for p in reversed(repo_config_files(repo_root)):
+    for p in reversed(repo_config_sources(repo_root)):
         d = util.read_json(p, {})
         if isinstance(d, dict):
             _merge(merged, d)
@@ -52,11 +57,18 @@ def repo_config(repo_root: str | Path | None) -> dict:
     return {k: v for k, v in repo_config_raw(repo_root).items() if k in REPO_KEYS}
 
 
+def config_file_label(p: Path, repo_root: str | Path) -> str:
+    root = Path(repo_root)
+    if root in p.parents:
+        return str(p.relative_to(root))
+    return f"{p.name} (from main checkout {p.parent.parent if p.parent.name == '.claude' else p.parent})"
+
+
 def repo_config_label(repo_root: str | Path | None) -> str:
-    files = repo_config_files(repo_root)
+    files = repo_config_sources(repo_root)
     if not files:
         return paths.REPO_CONFIG
-    return ", ".join(str(p.relative_to(Path(repo_root))) for p in files)
+    return ", ".join(config_file_label(p, repo_root) for p in files)
 
 
 def _merge(base: dict, over: dict) -> dict:

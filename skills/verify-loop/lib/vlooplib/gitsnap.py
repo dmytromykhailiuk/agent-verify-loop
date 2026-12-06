@@ -31,15 +31,44 @@ def repo_for(path: str | Path) -> dict | None:
         if parent == p:
             return None
         p = parent
-    rc, so, _ = _git(p, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", timeout=10)
+    rc, so, _ = _git(p, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir",
+                     timeout=10)
     if rc != 0:
         return None
     lines = so.strip().splitlines()
-    if len(lines) < 2 or not lines[0]:
+    if len(lines) < 3 or not lines[0]:
         return None
     root = os.path.realpath(lines[0])
+    git_dir = os.path.realpath(lines[1])
+    common = os.path.realpath(lines[2])
     return {"root": root, "key": hashlib.sha1(root.encode("utf-8")).hexdigest()[:12],
-            "slug": util.slugify(os.path.basename(root)), "common_dir": os.path.realpath(lines[1])}
+            "slug": util.slugify(os.path.basename(root)), "common_dir": common,
+            "main_root": _main_root(root, git_dir, common)}
+
+
+def _main_root(root: str, git_dir: str, common_dir: str) -> str:
+    # git dir == common dir for a main checkout, a submodule and a separate-git-dir repo; no `worktree list` needed.
+    if git_dir == common_dir:
+        return root
+    rc, so, _ = _git(root, "worktree", "list", "--porcelain", timeout=10)
+    if rc == 0:
+        for entry in so.split("\n\n"):
+            lines = entry.strip().splitlines()
+            if not lines:
+                continue
+            if "bare" in lines:
+                continue
+            if lines[0].startswith("worktree ") and lines[0][9:].strip():
+                return os.path.realpath(lines[0][9:].strip())
+            break
+    if os.path.basename(common_dir) == ".git":
+        return os.path.dirname(common_dir)
+    return root
+
+
+def main_root_of(path: str | Path) -> str | None:
+    repo = repo_for(path)
+    return repo["main_root"] if repo else None
 
 
 def _snap_dir(repo: dict) -> Path:

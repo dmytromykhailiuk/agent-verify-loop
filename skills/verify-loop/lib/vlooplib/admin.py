@@ -222,6 +222,15 @@ def status_text(st: dict | None, sid: str, pend: list[str], only: str | None = N
     return "\n".join(lines)
 
 
+def _with_main_root(rs: dict) -> dict:
+    if rs.get("main_root") or not rs.get("root"):
+        return rs
+    from . import gitsnap
+
+    r = gitsnap.repo_for(rs["root"])
+    return {**rs, "main_root": r["main_root"] if r else rs["root"]}
+
+
 def cmd_status(args) -> int:
     sid, rc = _session_or_err(args)
     if rc is not None:
@@ -234,8 +243,8 @@ def cmd_status(args) -> int:
         only = r["key"] if r else "-"
     if args.json:
         out = dict(st or {"session_id": sid, "repos": {}})
-        if only:
-            out["repos"] = {k: v for k, v in (out.get("repos") or {}).items() if k == only}
+        out["repos"] = {k: _with_main_root(v) for k, v in (out.get("repos") or {}).items()
+                        if not only or k == only}
         out["pending"] = [k for k in pend if not only or k == only]
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
@@ -308,12 +317,15 @@ def cmd_repo_config(args) -> int:
     if args.action == "show":
         print(config.dumps(config.load(root)))
         return 0
-    existing = config.repo_config_files(root)
+    existing = config.repo_config_sources(root)
     path = existing[0] if existing else root / paths.REPO_CONFIG
     if not existing:
         tpl = {"enabled": True, "commands": _detected_commands(root), "app": {"start": None, "url": None},
                "notes": ""}
         util.atomic_write_json(path, tpl)
+    if root not in path.parents:
+        print(str(path))
+        return 0
     rel = str(path.relative_to(root))
     rc, so, _ = util.run(["git", "-C", str(root), "rev-parse", "--git-path", "info/exclude"], timeout=10)
     if rc == 0 and so.strip():

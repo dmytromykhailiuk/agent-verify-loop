@@ -175,6 +175,7 @@ def repo_state(st: dict, repo: dict, create: bool = True) -> dict | None:
             "root": repo["root"],
             "slug": repo["slug"],
             "common_dir": repo.get("common_dir"),
+            "main_root": repo.get("main_root") or repo["root"],
             "baseline": None,
             "touched": [],
             "touch_sources": _new_sources(),
@@ -185,6 +186,8 @@ def repo_state(st: dict, repo: dict, create: bool = True) -> dict | None:
     else:
         if repo.get("common_dir") and not rs.get("common_dir"):
             rs["common_dir"] = repo["common_dir"]
+        if repo.get("main_root") and not rs.get("main_root"):
+            rs["main_root"] = repo["main_root"]
         rs.setdefault("gate", _new_gate())
         rs.setdefault("loop", _new_loop())
         rs.setdefault("touched", [])
@@ -195,13 +198,15 @@ def repo_state(st: dict, repo: dict, create: bool = True) -> dict | None:
 def repo_from_state(st: dict, key: str) -> dict:
     rs = st["repos"][key]
     common = rs.get("common_dir")
-    if not common:
+    main = rs.get("main_root")
+    if not common or not main:
         from . import gitsnap
 
         r = gitsnap.repo_for(rs["root"])
-        common = r["common_dir"] if r else os.path.join(rs["root"], ".git")
+        common = common or (r["common_dir"] if r else os.path.join(rs["root"], ".git"))
+        main = main or (r["main_root"] if r else rs["root"])
     return {"root": rs["root"], "key": key, "slug": rs.get("slug") or util.slugify(os.path.basename(rs["root"])),
-            "common_dir": common}
+            "common_dir": common, "main_root": main}
 
 
 def _under(path: str, root: str) -> bool:

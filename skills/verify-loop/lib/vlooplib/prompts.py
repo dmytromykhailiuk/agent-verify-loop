@@ -366,10 +366,10 @@ def must_guardrails(repo_root: str, paths: list[str]) -> str:
 
 
 def _repo_config_text(repo_root: str) -> str:
-    files = config.repo_config_files(repo_root)
-    if len(files) == 1:
+    files = config.repo_config_sources(repo_root)
+    if len(files) == 1 and Path(repo_root) in files[0].parents:
         return _read(files[0])
-    return "\n".join(f"{p.relative_to(Path(repo_root))}:\n{_read(p)}" for p in files)
+    return "\n".join(f"{config.config_file_label(p, repo_root)}:\n{_read(p)}" for p in files)
 
 
 def claude_md_files(repo_root: str, paths: list[str]) -> str:
