@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.6.0 — 2026-12-11
+
+- Task autonomy modes. `vlooplib.autonomy.current()` reads the `autonomy` field (`interactive`, `auto`, `full-auto`)
+  of the agent-worktree task state `<state dir>/sessions/<root session>.json` (root: `HERDR_ROOT_SESSION_ID`, then the
+  given session, then `CLAUDE_CODE_SESSION_ID`; state dir: `AGENT_WORKTREE_STATE_DIR`, then
+  `$XDG_STATE_HOME/agent-worktree`, then `~/.local/state/agent-worktree`). A missing file, broken JSON, an invalid
+  session id, an unknown value or a task that is not `active` read as `interactive`. Nothing changes without a task.
+- `begin` records the mode as `autonomy` in the run's `context.json` (`begin --rerun` refreshes it). In `auto` and
+  `full-auto` the attempt limit is the new `loop.autonomy_max_failed_attempts` (5): an explicit `--max-failed 0` (and
+  the Verify orchestrator's no-limit default) counts as not given, any other explicit value wins.
+- Browser QA in an autonomy mode needs no consent question: `vloop` grants it (consent source `autonomy`;
+  `qa_browser_consent: never` and a browser QA the user declined in an earlier attempt of the run still win; an
+  earlier grant in the same run is reused with its source and attempt unchanged). When browser QA needs a login (triage `needs_login` or a configured
+  `auth.login_url`) and none is saved, when the saved login is `expired` or `stale`, or when QA reported
+  `auth_missing`/`auth_expired` in the previous attempt, the plan runs QA as `run` and notes
+  `browser QA downgraded: no saved auth (autonomy)`.
+- `full-auto`: the escalation report ends with `Autonomy full-auto: run vloop decide accept --run <id> --note
+  "full-auto: attempt cap reached, change unverified"` (still at most 25 lines), and the Stop gate blocks an escalated
+  loop with that instruction instead of waiting for the user, through the usual `gate.max_blocks_per_fp` counter. A
+  stale Verify orchestrator gets "re-launch it once, then `vloop skip --reason "full-auto: stale verify owner"`"
+  instead of "Ask the user". `auto` and `interactive` are unchanged. The escalation report and the Stop gate follow
+  the mode recorded in the run's `context.json` (the live mode only for runs that recorded none), so a mode change
+  or a finished task between `begin` and the escalation does not change what they say.
+- The verify-loop skill gained `autonomy.md` (read when the context says `Autonomy: auto`/`full-auto`) and the verify-retro skill an Autonomy section (no consent question, fix choice, no
+  `--max-failed 0`, escalation, out-of-scope files, login problems, retro proposals left as Later).
+
 ## 0.5.3 — 2026-12-06
 
 - Linked git worktrees: the repo record now carries `main_root` (realpath of the first `git worktree list` entry,

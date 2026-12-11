@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import config, state, util
+from . import autonomy, config, state, util
 from .roles import ALL_ROLES, REVIEW_ROLES, SPECIALISTS
 
 SCOPES = ("none", "checks", "run", "browser")
@@ -135,6 +135,10 @@ def _max_failed(cfg: dict, ctx: dict | None = None) -> int:
     return int((cfg.get("loop") or {}).get("max_failed_attempts", 3))
 
 
+def _autonomy_cap(cfg: dict) -> int:
+    return int((cfg.get("loop") or {}).get("autonomy_max_failed_attempts", 5))
+
+
 def _failures(ctx: dict, cfg: dict) -> str:
     from . import verdict
 
@@ -169,9 +173,21 @@ def _design_refs(values: list[str] | None) -> list[str]:
     return out
 
 
-def _owner_fields(args) -> dict:
+def _explicit_max_failed(args, mode: str) -> int | None:
+    """`--max-failed N`; in an autonomy mode an explicit 0 counts as not given (0 hands the call to a user)."""
+    n = getattr(args, "max_failed", None)
+    if n is None:
+        return None
+    if n < 0:
+        raise Fail("--max-failed must be >= 0 (0 = no limit)")
+    if n == 0 and autonomy.is_auto(mode):
+        return None
+    return int(n)
+
+
+def _owner_fields(args, cfg: dict | None = None, mode: str = autonomy.INTERACTIVE) -> dict:
     """Run fields of a loop started by the Verify orchestrator (owner, no attempt limit by default) and of
-    `--max-failed` / `--mockups`."""
+    `--max-failed` / `--mockups`; in an autonomy mode the limit defaults to `loop.autonomy_max_failed_attempts`."""
     from .transports import herdr
 
     out: dict = {}
@@ -181,10 +197,11 @@ def _owner_fields(args) -> dict:
         agent = herdr.owner_agent()
         if agent:
             out["owner_agent"] = agent
-    if getattr(args, "max_failed", None) is not None:
-        if args.max_failed < 0:
-            raise Fail("--max-failed must be >= 0 (0 = no limit)")
-        out["max_failed_attempts"] = int(args.max_failed)
+    explicit = _explicit_max_failed(args, mode)
+    if explicit is not None:
+        out["max_failed_attempts"] = explicit
+    elif autonomy.is_auto(mode):
+        out["max_failed_attempts"] = _autonomy_cap(cfg or {})
     if getattr(args, "mockups", None):
         out["design_refs"] = _design_refs(args.mockups)
     return out
@@ -395,7 +412,9 @@ def cmd_begin(args) -> int:
     if loop.get("status") == "open" and loop.get("run_id"):
         return _begin_rerun(args, loop["run_id"], ["note: begin on an open loop → treated as --rerun"])
     cfg = config.load(repo["root"])
-    extra = _owner_fields(args)
+    mode = autonomy.current(session_id=sid)
+    extra = _owner_fields(args, cfg, mode)
+    extra["autonomy"] = mode
     snap = _snapshot(repo, sid)
     tree = snap["tree"]
     if snap["kind"] != "snapshot":
@@ -516,11 +535,16 @@ def _begin_rerun(args, run_id: str, notes: list[str]) -> int:
             flags[k] = getattr(args, k)
     if getattr(args, "no_triage", False):
         flags["no_triage"] = True
-    extra = {k: v for k, v in _owner_fields(args).items() if k != "owner"}
-    if "max_failed_attempts" in extra and getattr(args, "max_failed", None) is None:
-        extra.pop("max_failed_attempts")
     repo = _repo(ctx)
     cfg = _cfg(ctx)
+    mode = autonomy.current(session_id=ctx.get("session_id"))
+    extra = {k: v for k, v in _owner_fields(args, cfg, mode).items() if k != "owner"}
+    if "max_failed_attempts" in extra and _explicit_max_failed(args, mode) is None:
+        if autonomy.is_auto(mode) and not autonomy.is_auto(ctx.get("autonomy")):
+            extra["max_failed_attempts"] = _autonomy_cap(cfg)
+        else:
+            extra.pop("max_failed_attempts")
+    extra["autonomy"] = mode
     snap = _snapshot(repo, ctx.get("session_id"))
     tree = snap["tree"]
     n = prev + 1
@@ -675,7 +699,7 @@ def _begin_standalone(args) -> int:
         "failed_attempts": 0, "inconclusive_streak": 0, "status": "open", "waived": [], "disputes": {},
         "user_notes": [], "flags": {"qa": args.qa, "review": args.review, "no_triage": bool(args.no_triage),
                                     "model": args.model, **_spec_flags(args)},
-        "browser_consent": None,
+        "browser_consent": None, "autonomy": autonomy.current(session_id=sid),
         "standalone": {"roles": roles, "focus": args.focus, "criteria": args.criteria, "url": args.url,
                        "exploratory": exploratory},
     }
@@ -1602,7 +1626,8 @@ def register(sub) -> None:
     p.add_argument("--app-url", default=None)
     p.add_argument("--max-failed", type=int, default=None, metavar="N",
                    help="failed attempts before escalation for this run (0 = no limit; default: config "
-                        "loop.max_failed_attempts, 0 in a Verify orchestrator tab)")
+                        "loop.max_failed_attempts, 0 in a Verify orchestrator tab; in an autonomy mode "
+                        "loop.autonomy_max_failed_attempts, and 0 counts as not given)")
     p.add_argument("--mockups", action="append", default=None, metavar="DIR|FILE",
                    help="design references (mockups) for this run: added to the brief, ux on (repeatable)")
     p.add_argument("--standalone", action="store_true")

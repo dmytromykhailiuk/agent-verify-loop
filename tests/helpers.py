@@ -22,7 +22,7 @@ VL = str(VLOOP)
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
-SCRUB_PREFIXES = ("HERDR_", "CLAUDE_CODE_", "CLAUDE_PLUGIN_", "CODEX_", "VERIFY_", "AGENT_VAULT_", "CLAUDE_VAULT_",
+SCRUB_PREFIXES = ("HERDR_", "CLAUDE_CODE_", "AGENT_WORKTREE_", "CLAUDE_PLUGIN_", "CODEX_", "VERIFY_", "AGENT_VAULT_", "CLAUDE_VAULT_",
                   "VLOOP_", "XDG_", "GIT_")
 SCRUB_NAMES = ("CLAUDE_CONFIG_DIR", "CLAUDE_PROJECT_DIR", "PW_MCP_CHROME_APP", "CLAUDECODE")
 
@@ -72,3 +72,18 @@ class HermeticCase(unittest.TestCase):
         os.environ.update(self._hermetic_env)
         shutil.rmtree(self.tmp, ignore_errors=True)
         super().tearDown()
+
+
+def write_task_autonomy(state_dir: Path, sid: str, mode: str | None, *, status: str = "active",
+                        repos: list | None = None) -> Path:
+    """An agent-worktree session state `<state_dir>/sessions/<sid>.json` with the given task autonomy mode."""
+    import json
+
+    st = {"version": 1, "root_session_id": sid, "status": status, "mode": "lazy",
+          "repos": [] if repos is None else repos}
+    if mode is not None:
+        st["autonomy"] = mode
+    path = Path(state_dir) / "sessions" / f"{sid}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(st))
+    return path

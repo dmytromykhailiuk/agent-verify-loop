@@ -186,9 +186,9 @@ Effective config = defaults ⊕ user config ⊕ repo config (allowed keys only) 
 | `integrity.enabled` | Compare the worktree before and after each verifier; a change outside the run dir makes the verdict INCONCLUSIVE. `integrity.qa_allowed_paths` whitelists paths QA may touch (e.g. a test database). |
 | `platforms.codex.triage` | `{model, effort}` for `codex exec` triage (`null` model = Codex default). |
 | `platforms.codex.models` | `{reviewer, security, perf, ux, qa}` model names for Codex verifiers; `null` = the session's model. |
-| `triage.*`, `models.*`, `timeouts_s`, `loop.*` | Triage model and budget (sonnet/medium), reviewer/specialist/QA models per tier (`security`: `standard`, `high_risk` when triage rates the risk high, `delta`), per-role timeouts, attempt limits. |
+| `triage.*`, `models.*`, `timeouts_s`, `loop.*` | Triage model and budget (sonnet/medium), reviewer/specialist/QA models per tier (`security`: `standard`, `high_risk` when triage rates the risk high, `delta`), per-role timeouts, attempt limits (`loop.autonomy_max_failed_attempts`: the limit in an autonomy mode, default 5). |
 | `specialists` | `{"security", "perf", "ux"}` each `auto` (default: triage decides), `on` or `off`. Allowed in repo config. |
-| `qa_browser_consent` | `ask` (default). Browser QA never starts without your answer. |
+| `qa_browser_consent` | `ask` (default). Browser QA never starts without your answer, except in an agent-worktree `auto`/`full-auto` task (see [Autonomy modes](#autonomy-modes-agent-worktree)). |
 | `cost_source` | `auto` (default): take USD, tokens and wall/active/waiting/idle time of the main session and the loop's agents from [agent-cost](#integration-with-agent-cost) when it is installed, else vloop's own numbers. `own`: always vloop's own. `agent-cost`: like `auto`, but `retro-plan` prints a warning when agent-cost is unavailable. Allowed in repo config. |
 | `gate.scan_on_stop` | Per platform: scan the worktree at Stop to catch edits made through Bash (default on for Codex, which reports no edit paths for shell commands). |
 
@@ -251,6 +251,21 @@ number so each can check the other (guardrails and vault sync need contract 2 an
 The Verify orchestrator features (root-session loops, Herdr transport at depth >= 1, `--kind verifier`, loop owner,
 `begin --max-failed`/`--mockups`) need herdr-agents >= 0.2.0 (INTEGRATION 3). With an older herdr-agents vloop warns and
 degrades to the Agent tool. See [docs/transports.md](docs/transports.md).
+
+## Autonomy modes (agent-worktree)
+
+Inside an agent-worktree task started in `auto` or `full-auto` mode, vloop reads the mode from the task state
+(`autonomy` in `<AGENT_WORKTREE_STATE_DIR or $XDG_STATE_HOME/agent-worktree>/sessions/<root session>.json`, read-only)
+and records it in the run's `context.json`:
+
+- browser QA is approved without a consent question; without a usable saved login it runs as `run` instead
+  (`browser QA downgraded: no saved auth (autonomy)`);
+- the attempt limit is `loop.autonomy_max_failed_attempts` (5); `--max-failed 0` counts as not given;
+- `full-auto` escalations end with a `vloop decide accept … --note "full-auto: attempt cap reached, change unverified"`
+  line, the Stop gate blocks with it (bounded by `gate.max_blocks_per_fp`), and a stale Verify orchestrator is
+  re-launched once and then skipped instead of asking the user.
+
+Without a task, or in `interactive`, nothing changes.
 
 ## Migrating from a hand-installed `~/.claude/skills/verify-loop`
 

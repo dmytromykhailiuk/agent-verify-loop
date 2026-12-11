@@ -947,6 +947,77 @@ class TestReports(Base):
         self.assertIn(f"decide waive --run {RUN_ID} --ids R1 ", text)
         self.golden("escalation.txt", text)
 
+    def three_fails(self):
+        self.write_ctx(disputes={"R1": {"reason": "counter is reset in finally", "attempt": 2}})
+        for n in (1, 2, 3):
+            st = "new" if n == 1 else "still_present"
+            plan = None if n == 1 else {"reviewer": {"run": True, "mode": "recheck"},
+                                        "qa": {"run": True, "mode": "recheck", "scope": "browser"}}
+            q = qa([check(), check("C2", "fail", criterion="Next advances"),
+                    check("C4", "blocked", need="auth_expired")], [qfinding(id="Q2", status="new" if n == 3 else st)],
+                   verdict="fail") if n == 3 else qa()
+            self.attempt(n, rev=reviewer([rfinding(status=st)]), q=q, plan=plan, hunks={"src/publisher.ts": [[3, 1]]},
+                         fix_notes=None if n == 1 else f"R1: attempt {n} change in publish() " + "x" * 100)
+            j = self.judge(n, elapsed_s=540)
+            self.write_ctx(failed_attempts=j["failed_attempts"], inconclusive_streak=j["inconclusive_streak"])
+
+    def test_escalation_autonomy(self):
+        from helpers import write_task_autonomy
+
+        wt = self.tmp / "wt-state"
+        os.environ["AGENT_WORKTREE_STATE_DIR"] = str(wt)
+        self.three_fails()
+        base = V.render_escalation(self.run)
+        write_task_autonomy(wt, "s1", "auto")
+        self.assertEqual(V.render_escalation(self.run), base, "auto escalates to the user as before")
+        write_task_autonomy(wt, "s1", "full-auto")
+        lines = V.render_escalation(self.run).splitlines()
+        line = (f'Autonomy full-auto: run {VL} decide accept --run {RUN_ID} '
+                f'--note "full-auto: attempt cap reached, change unverified"')
+        self.assertLessEqual(len(lines), 25)
+        self.assertEqual(lines[-1], line)
+        self.assertEqual(lines[-6:-1], base.splitlines()[-5:], "the user options stay")
+        write_task_autonomy(wt, "s1", "full-auto", status="finished")
+        self.assertEqual(V.render_escalation(self.run), base)
+
+    def test_escalation_uses_the_mode_recorded_for_the_run(self):
+        from helpers import write_task_autonomy
+
+        wt = self.tmp / "wt-state"
+        os.environ["AGENT_WORKTREE_STATE_DIR"] = str(wt)
+        self.three_fails()
+        base = V.render_escalation(self.run)
+        line = (f'Autonomy full-auto: run {VL} decide accept --run {RUN_ID} '
+                f'--note "full-auto: attempt cap reached, change unverified"')
+        self.write_ctx(autonomy="full-auto")
+        for live in ("interactive", "auto", None):
+            with self.subTest(recorded="full-auto", live=live):
+                if live is None:
+                    write_task_autonomy(wt, "s1", "full-auto", status="finished")
+                else:
+                    write_task_autonomy(wt, "s1", live)
+                self.assertEqual(V.render_escalation(self.run).splitlines()[-1], line)
+        for recorded in ("interactive", "auto"):
+            with self.subTest(recorded=recorded, live="full-auto"):
+                self.write_ctx(autonomy=recorded)
+                write_task_autonomy(wt, "s1", "full-auto")
+                self.assertEqual(V.render_escalation(self.run), base)
+
+    def test_escalation_full_auto_line_fits_a_long_report(self):
+        from helpers import write_task_autonomy
+
+        wt = self.tmp / "wt-state"
+        os.environ["AGENT_WORKTREE_STATE_DIR"] = str(wt)
+        write_task_autonomy(wt, "s1", "full-auto")
+        self.write_ctx()
+        self.attempt(1, rev=reviewer([rfinding(id=f"R{i}", line=i) for i in range(1, 30)]), plan=None,
+                     hunks={"src/publisher.ts": [[1, 40]]})
+        j = self.judge(1, max_failed=1, elapsed_s=60)
+        self.assertEqual(j["escalate"], {"reason": "1 failed attempts"})
+        lines = V.render_escalation(self.run).splitlines()
+        self.assertLessEqual(len(lines), 25)
+        self.assertTrue(lines[-1].startswith("Autonomy full-auto: run "), lines[-1])
+
     def test_escalation_inconclusive(self):
         for n in (1, 2):
             self.attempt(n, rev=reviewer([], verdict="pass"), qa_error={"status": "dead", "detail": "tab closed"},

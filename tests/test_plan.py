@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "wp2"))
 import wp2helpers as h  # noqa: E402
 from wp2helpers import VL  # noqa: E402
+from helpers import write_task_autonomy  # noqa: E402
 
 from vlooplib import config, plan  # noqa: E402
 
@@ -347,6 +350,246 @@ class ConsentUnitTest(h.HermeticCase):
         self.assertEqual(plan.apply_consent(ctx, p, {"qa_browser_consent": "never"}), "declined")
         ctx, p = self.mk()
         self.assertEqual(plan.apply_consent(ctx, p, {"qa_browser_consent": "always"}), "granted")
+
+    def test_autonomy_grants_without_asking(self):
+        cfg = {"qa_browser_consent": "ask"}
+        for mode in ("auto", "full-auto"):
+            with self.subTest(mode=mode):
+                ctx, p = self.mk()
+                ctx["autonomy"] = mode
+                self.assertEqual(plan.apply_consent(ctx, p, cfg), "granted")
+                self.assertEqual((ctx["browser_consent"]["status"], ctx["browser_consent"]["source"]),
+                                 ("granted", "autonomy"))
+        ctx, p = self.mk()
+        ctx["autonomy"] = "interactive"
+        self.assertEqual(plan.apply_consent(ctx, p, cfg), "pending")
+        ctx, p = self.mk()
+        ctx["autonomy"] = "full-auto"
+        self.assertEqual(plan.apply_consent(ctx, p, {"qa_browser_consent": "never"}), "declined",
+                         "the user's config still wins")
+        ctx, p = self.mk(bc={"status": "declined", "attempt": 1, "decision": "skip-qa"})
+        ctx["autonomy"] = "auto"
+        self.assertEqual(plan.apply_consent(ctx, p, cfg, rule1=True), "granted")
+
+    def test_autonomy_keeps_an_earlier_grant(self):
+        cfg = {"qa_browser_consent": "ask"}
+        for mode in ("auto", "full-auto"):
+            with self.subTest(mode=mode):
+                bc = {"status": "granted", "source": "user", "decision": "allow", "attempt": 1}
+                ctx, p = self.mk(bc=dict(bc))
+                ctx["autonomy"] = mode
+                self.assertEqual(plan.apply_consent(ctx, p, cfg), "reused")
+                self.assertEqual(ctx["browser_consent"]["source"], "user")
+                self.assertEqual(ctx["browser_consent"]["attempt"], 1)
+                self.assertEqual(p["roles"]["qa"]["scope"], "browser")
+
+    def test_autonomy_keeps_an_earlier_decline(self):
+        cfg = {"qa_browser_consent": "ask"}
+        for mode in ("auto", "full-auto"):
+            with self.subTest(mode=mode):
+                bc = {"status": "declined", "source": "user", "decision": "no-browser", "attempt": 1}
+                ctx, p = self.mk(bc=dict(bc))
+                ctx["autonomy"] = mode
+                self.assertEqual(plan.apply_consent(ctx, p, cfg), "declined")
+                self.assertEqual(p["roles"]["qa"]["scope"], "run")
+                self.assertEqual(ctx["browser_consent"], bc)
+                ctx, p = self.mk(bc=dict(bc))
+                ctx["autonomy"] = mode
+                self.assertEqual(plan.apply_consent(ctx, p, cfg, rule1=True), "granted",
+                                 "a new browser need (rule 1) reopens the question, which autonomy answers")
+                ctx, p = self.mk(bc={"status": "declined", "decision": "no-browser", "attempt": 2})
+                ctx["autonomy"] = mode
+                self.assertEqual(plan.apply_consent(ctx, p, cfg), "granted", "only an earlier attempt counts")
+
+
+class AutonomyDowngradeUnitTest(h.HermeticCase):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.auth = self.tmp / "auth.json"
+
+    def mk(self, mode="auto", needs_login=False, scope="browser"):
+        ctx = {"autonomy": mode, "repo": {"root": str(self.repo)}}
+        p = {"attempt": 2, "source": "triage", "notes": [],
+             "roles": {"qa": {"run": True, "scope": scope, "mode": "full", "reason": "r",
+                              "needs_login": needs_login}}}
+        return ctx, p
+
+    def run_case(self, ctx, p, cfg=None, **kw):
+        cfg = {"auth": {"storage_state": str(self.auth)}, **(cfg or {})}
+        auth = plan.finalize(p, cfg, {}, str(self.repo))
+        return plan.autonomy_downgrade(ctx, p, cfg, {}, auth, **kw)
+
+    def save_auth(self, expires=4102444800, age_days=0):
+        self.auth.write_text(json.dumps({"cookies": [{"name": "a", "expires": expires}], "origins": []}))
+        t = time.time() - age_days * 86400
+        os.utime(self.auth, (t, t))
+
+    def assert_downgraded(self, p, auth):
+        qa = p["roles"]["qa"]
+        self.assertEqual((qa["scope"], qa["reason"], qa["auth_status"]),
+                         ("run", "browser QA downgraded: no saved auth (autonomy)", "not_needed"))
+        self.assertEqual(p["notes"], ["browser QA downgraded: no saved auth (autonomy)"])
+        self.assertIsNone(auth)
+
+    def assert_kept(self, p):
+        self.assertEqual(p["roles"]["qa"]["scope"], "browser")
+        self.assertEqual(p["notes"], [])
+
+    def test_missing_auth_and_login_needed(self):
+        ctx, p = self.mk(needs_login=True)
+        self.assert_downgraded(p, self.run_case(ctx, p))
+        ctx, p = self.mk("full-auto")
+        self.assert_downgraded(p, self.run_case(ctx, p, {"auth": {"storage_state": str(self.auth),
+                                                                  "login_url": "https://x/login"}}))
+
+    def test_missing_auth_without_login_keeps_browser(self):
+        ctx, p = self.mk()
+        auth = self.run_case(ctx, p)
+        self.assert_kept(p)
+        self.assertEqual(auth["status"], "missing")
+
+    def test_expired_or_stale_auth(self):
+        for name, kw in (("expired", {"expires": 1000}), ("stale", {"age_days": 40})):
+            with self.subTest(status=name):
+                self.save_auth(**kw)
+                ctx, p = self.mk()
+                self.assert_downgraded(p, self.run_case(ctx, p))
+
+    def test_ok_auth_keeps_browser(self):
+        self.save_auth()
+        ctx, p = self.mk(needs_login=True)
+        auth = self.run_case(ctx, p)
+        self.assert_kept(p)
+        self.assertEqual(auth["status"], "ok")
+
+    def test_auth_reported_broken_mid_run(self):
+        self.save_auth()
+        ctx, p = self.mk(needs_login=True)
+        self.assert_downgraded(p, self.run_case(ctx, p, auth_failed=True))
+        self.assertTrue(plan._auth_failed({"unverified": [{"check_id": "Q1", "need": "auth_expired"}]}))
+        self.assertTrue(plan._auth_failed({"unverified": [{"check_id": "Q1", "need": "auth_missing"}]}))
+        self.assertFalse(plan._auth_failed({"unverified": [{"check_id": "Q1", "need": "app_down"}]}))
+        self.assertFalse(plan._auth_failed({}))
+
+    def test_interactive_and_non_browser_untouched(self):
+        for mode, scope in (("interactive", "browser"), (None, "browser"), ("auto", "run")):
+            with self.subTest(mode=mode, scope=scope):
+                self.save_auth(expires=1000)
+                ctx, p = self.mk(mode, needs_login=True, scope=scope)
+                self.run_case(ctx, p, auth_failed=True)
+                self.assertEqual((p["roles"]["qa"]["scope"], p["notes"]), (scope, []))
+
+
+class AutonomyPlanTest(h.Case):
+    """A loop inside an agent-worktree task with an autonomy mode: no consent question, downgrade without auth."""
+
+    def setUp(self):
+        super().setUp()
+        self.wt = self.tmp / "wt-state"
+        os.environ["AGENT_WORKTREE_STATE_DIR"] = str(self.wt)
+        self.root = self.make_repo()
+        self.prompt(self.root)
+        self.code_change(self.root)
+        self.edit(self.root, "src/page.html", "<p>new</p>\n", append=True)
+
+    def run_browser(self, mode):
+        if mode is not None:
+            write_task_autonomy(self.wt, h.SID, mode)
+        rid, _ = self.begin(self.root)
+        self.triage_output("browser")
+        return rid, self.brief(rid)
+
+    def test_auto_modes_grant_browser_consent(self):
+        for mode in ("auto", "full-auto"):
+            with self.subTest(mode=mode):
+                rid, out = self.run_browser(mode)
+                self.assertNotIn("CONSENT NEEDED", out)
+                self.assertIn("  consent: browser QA approved (autonomy)", out)
+                self.assertEqual(self.plan(rid)["roles"]["qa"]["scope"], "browser")
+                ctx = self.ctx(rid)
+                self.assertEqual(ctx["autonomy"], mode)
+                self.assertEqual((ctx["browser_consent"]["status"], ctx["browser_consent"]["source"]),
+                                 ("granted", "autonomy"))
+                self.ok("skip", "--reason", "next case", cwd=self.root)
+                self.code_change(self.root, lines=31)
+
+    def test_interactive_still_asks(self):
+        for mode in (None, "interactive"):
+            with self.subTest(mode=mode):
+                rid, out = self.run_browser(mode)
+                self.assertIn("CONSENT NEEDED", out)
+                self.assertEqual(self.ctx(rid)["browser_consent"]["status"], "pending")
+                self.assertEqual(self.ctx(rid)["autonomy"], "interactive")
+                self.ok("skip", "--reason", "next case", cwd=self.root)
+                self.code_change(self.root, lines=31)
+
+    def test_full_auto_without_saved_login_downgrades(self):
+        self.write_config(auth={"login_url": "https://localhost:8100/login"})
+        rid, out = self.run_browser("full-auto")
+        self.assertNotIn("CONSENT NEEDED", out)
+        self.assertIn("browser QA downgraded: no saved auth (autonomy)", out)
+        qa = self.plan(rid)["roles"]["qa"]
+        self.assertEqual((qa["run"], qa["scope"], qa["auth_status"]), (True, "run", "not_needed"))
+        self.assertFalse((self.run_dir(rid) / "attempt-1" / "pw-pointer.json").exists())
+
+    def test_stale_saved_login_downgrades(self):
+        auth = self.state / "auth" / "proj.json"
+        auth.parent.mkdir(parents=True)
+        auth.write_text(json.dumps({"cookies": [{"name": "a", "expires": 4102444800}], "origins": []}))
+        old = time.time() - 40 * 86400
+        os.utime(auth, (old, old))
+        rid, out = self.run_browser("auto")
+        self.assertIn("browser QA downgraded: no saved auth (autonomy)", out)
+        self.assertEqual(self.plan(rid)["roles"]["qa"]["scope"], "run")
+
+    def test_standalone_in_auto_mode(self):
+        write_task_autonomy(self.wt, h.SID, "auto")
+        self.write_config(auth={"login_url": "https://localhost:8100/login"})
+        out = self.ok("begin", "--standalone", "--roles", "qa", "--qa", "browser", "--target", "worktree",
+                      cwd=self.root)
+        rid = self.run_id_of(out)
+        self.assertEqual(self.ctx(rid)["autonomy"], "auto")
+        self.assertIn("browser QA downgraded: no saved auth (autonomy)", out)
+        self.assertEqual(self.plan(rid)["roles"]["qa"]["scope"], "run")
+
+    def rerun_after_auth_expired(self, mode):
+        auth = self.state / "auth" / "proj.json"
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        auth.write_text(json.dumps({"cookies": [{"name": "a", "expires": 4102444800}], "origins": []}))
+        rid, out = self.run_browser(mode)
+        if mode == "interactive":
+            self.ok("consent", "allow", "--run", rid)
+        qa1 = self.plan(rid)["roles"]["qa"]
+        self.assertEqual((qa1["scope"], qa1["auth_status"]), ("browser", "ok"))
+        att = self.run_dir(rid) / "attempt-1"
+        (att / "reviewer.json").write_text(json.dumps(h.reviewer_fail()))
+        qa = h.qa_pass(scope="browser")
+        qa["checks"].append({"id": "C2", "criterion": "page renders", "method": "browser", "result": "blocked",
+                             "need": "auth_expired", "evidence": []})
+        qa["unverified"] = [{"check_id": "C2", "need": "auth_expired", "detail": "redirected to login",
+                             "how_to_fix": ""}]
+        (att / "qa.json").write_text(json.dumps(qa))
+        self.assertTrue(self.ok("judge", "--run", rid).startswith("RESULT: FAIL"))
+        self.edit(self.root, "src/page.html", "<p>fix</p>\n", append=True)
+        out = self.ok("begin", "--rerun", "--run", rid, "--fix-notes", "-", stdin="R1: fixed", cwd=self.root)
+        return self.run_dir(rid) / "attempt-2" / "plan.json", out
+
+    def test_auth_expired_reported_by_qa_downgrades_the_rerun(self):
+        path, out = self.rerun_after_auth_expired("auto")
+        p = json.loads(path.read_text())
+        qa = p["roles"]["qa"]
+        self.assertEqual((qa["run"], qa["scope"], qa["reason"]),
+                         (True, "run", "browser QA downgraded: no saved auth (autonomy)"))
+        self.assertIn("browser QA downgraded: no saved auth (autonomy)", p["notes"])
+        self.assertIn("browser QA downgraded: no saved auth (autonomy)", out)
+
+    def test_auth_expired_reported_by_qa_keeps_browser_in_interactive(self):
+        path, out = self.rerun_after_auth_expired("interactive")
+        qa = json.loads(path.read_text())["roles"]["qa"]
+        self.assertEqual((qa["run"], qa["scope"]), (True, "browser"))
+        self.assertNotIn("browser QA downgraded", out)
 
 
 if __name__ == "__main__":

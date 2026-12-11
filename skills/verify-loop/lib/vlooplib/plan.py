@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from . import state, util
+from . import autonomy, state, util
 from .roles import ADVISORY_ROLES, ALL_ROLES, SPECIALISTS
 
 SCOPES = ("none", "checks", "run", "browser")
@@ -334,16 +334,52 @@ def apply_consent(ctx: dict, plan: dict, cfg: dict, *, explicit: bool = False, r
     if policy == "always":
         decide("granted", "config", "always")
         return "granted"
+    declined_earlier = earlier and bc.get("status") == "declined" and bc.get("decision") != "skip-qa" and not rule1
+    granted_earlier = earlier and bc.get("status") == "granted"
+    if autonomy.is_auto(ctx.get("autonomy")) and not declined_earlier and not granted_earlier:
+        decide("granted", "autonomy", "always")
+        return "granted"
     if explicit:
         decide("granted", "user flags", "flags")
         return "granted"
-    if earlier and bc.get("status") == "granted":
+    if granted_earlier:
         return "reused"
-    if earlier and bc.get("status") == "declined" and bc.get("decision") != "skip-qa" and not rule1:
+    if declined_earlier:
         downgrade("user declined browser QA earlier in this run")
         return "declined"
     decide("pending", None, None)
     return "pending"
+
+
+AUTONOMY_DOWNGRADE = "browser QA downgraded: no saved auth (autonomy)"
+AUTH_NEEDS = ("auth_missing", "auth_expired")
+
+
+def _needs_login(qa: dict, cfg: dict) -> bool:
+    auth = cfg.get("auth") if isinstance(cfg.get("auth"), dict) else {}
+    return bool(qa.get("needs_login") or auth.get("login_url"))
+
+
+def autonomy_downgrade(ctx: dict, plan: dict, cfg: dict, tri: dict, auth: dict | None, *,
+                       auth_failed: bool = False, model_override: str | None = None) -> dict | None:
+    """In auto modes nobody can capture a login: browser QA that would hit a missing, expired or stale login (or one
+    QA reported broken in the previous attempt) runs as `run` instead. Call after `finalize`; returns the new auth."""
+    qa = (plan.get("roles") or {}).get("qa")
+    if not qa or not autonomy.is_auto(ctx.get("autonomy")):
+        return auth
+    if not (qa.get("run") and qa.get("scope") == "browser"):
+        return auth
+    st = qa.get("auth_status") or "missing"
+    if not (st in ("expired", "stale") or auth_failed or (st == "missing" and _needs_login(qa, cfg))):
+        return auth
+    qa["scope"] = "run"
+    qa["reason"] = AUTONOMY_DOWNGRADE
+    plan.setdefault("notes", []).append(AUTONOMY_DOWNGRADE)
+    return finalize(plan, cfg, tri, ctx["repo"]["root"], model_override=model_override)
+
+
+def _auth_failed(judge: dict) -> bool:
+    return any(isinstance(u, dict) and u.get("need") in AUTH_NEEDS for u in judge.get("unverified") or [])
 
 
 def consent_pending(ctx: dict) -> bool:
@@ -401,6 +437,7 @@ def build_initial(run_dir: Path, ctx: dict, n: int, cfg: dict, summary: dict, pr
     plan = _new_plan(ctx, n, source, _roles(ctx, d, cfg, source), notes, d)
     apply_consent(ctx, plan, cfg)
     auth = finalize(plan, cfg, tri, ctx["repo"]["root"])
+    auth = autonomy_downgrade(ctx, plan, cfg, tri, auth)
     save(run_dir, ctx, plan)
     return plan, auth
 
@@ -447,6 +484,7 @@ def build_standalone(run_dir: Path, ctx: dict, cfg: dict, summary: dict, project
     plan = _new_plan(ctx, n, "standalone", _roles(ctx, d, cfg, "standalone"), notes, d)
     apply_consent(ctx, plan, cfg, explicit=qa_flag == "browser" or bool(url))
     auth = finalize(plan, cfg, tri, ctx["repo"]["root"], model_override=model)
+    auth = autonomy_downgrade(ctx, plan, cfg, tri, auth, model_override=model)
     save(run_dir, ctx, plan)
     return plan, auth
 
@@ -554,6 +592,7 @@ def build_rerun(run_dir: Path, ctx: dict, n: int, cfg: dict, delta: dict, projec
     plan = _new_plan(ctx, n, source, roles, notes, d)
     apply_consent(ctx, plan, cfg, rule1=rule1)
     auth = finalize(plan, cfg, tri, ctx["repo"]["root"])
+    auth = autonomy_downgrade(ctx, plan, cfg, tri, auth, auth_failed=_auth_failed(prev_judge))
     save(run_dir, ctx, plan)
     return plan, auth
 

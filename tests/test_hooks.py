@@ -586,6 +586,123 @@ class StaleOwnerStepsTest(unittest.TestCase):
         self.assertIn("or ~/My Plugins/verify loop/bin/vloop skip --reason", ignored)
 
 
+class AutonomyGateTest(HookCase):
+    """The Stop gate inside an agent-worktree task with an autonomy mode."""
+
+    def setUp(self):
+        super().setUp()
+        self.wt = self.tmp / "wt-state"
+        os.environ["AGENT_WORKTREE_STATE_DIR"] = str(self.wt)
+        self.hook("prompt", self.p_prompt("s1", self.root))
+        self.edit("s1", self.root, "a.js")
+
+    def mode(self, m):
+        helpers.write_task_autonomy(self.wt, "s1", m)
+
+    def owner_agent(self, status: str) -> dict:
+        d = self.tmp / "agents" / "verify-1"
+        write(d / "meta.json", json.dumps({"id": "verify-1", "status": status}))
+        return {"id": "verify-1", "dir": str(d)}
+
+    def test_full_auto_escalated_blocks_with_accept_then_gives_up(self):
+        self.mode("full-auto")
+        self.set_loop(status="escalated", run_id="r1", attempt=5, last_result="fail")
+        line = (f'Autonomy full-auto: run {util.vloop_cli()} decide accept --run r1 '
+                f'--note "full-auto: attempt cap reached, change unverified"')
+        for _ in range(2):
+            out = self.stop(env=ENFORCE)
+            self.assertEqual(out["decision"], "block")
+            self.assertIn("run r1 is escalated and nobody will answer in full-auto.", out["reason"])
+            self.assertIn(line, out["reason"])
+            self.assertNotIn("ask the user", out["reason"].lower())
+        out = self.stop(env=ENFORCE)
+        self.assertNotIn("decision", out)
+        self.assertIn("the gate stopped blocking after 2 attempts", out["systemMessage"])
+        self.assertEqual(self.event_names("s1")[-3:], ["gate_block", "gate_block", "gate_ignored"])
+
+    def test_auto_and_interactive_escalated_wait_for_the_user(self):
+        for m in ("auto", "interactive", None):
+            with self.subTest(mode=m):
+                if m:
+                    self.mode(m)
+                self.set_loop(status="escalated", run_id="r1", attempt=5, last_result="fail")
+                self.assertEqual(self.stop(env=ENFORCE),
+                                 {"systemMessage": "verify-loop: escalated — waiting for your decision "
+                                                   "(/verify-loop status)"})
+
+    def record_run_mode(self, run_id, m):
+        d = self.state / "runs" / run_id
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "context.json").write_text(json.dumps({"run_id": run_id, "session_id": "s1", "autonomy": m}))
+
+    def test_escalated_gate_follows_the_mode_recorded_for_the_run(self):
+        line = (f'Autonomy full-auto: run {util.vloop_cli()} decide accept --run r1 '
+                f'--note "full-auto: attempt cap reached, change unverified"')
+        for live in ("interactive", None):
+            with self.subTest(recorded="full-auto", live=live):
+                if live:
+                    self.mode(live)
+                else:
+                    helpers.write_task_autonomy(self.wt, "s1", "full-auto", status="finished")
+                self.record_run_mode("r1", "full-auto")
+                self.set_loop(status="escalated", run_id="r1", attempt=5, last_result="fail")
+                out = self.stop(env=ENFORCE)
+                self.assertEqual(out.get("decision"), "block")
+                self.assertIn(line, out["reason"])
+        for recorded in ("interactive", "auto"):
+            with self.subTest(recorded=recorded, live="full-auto"):
+                self.mode("full-auto")
+                self.record_run_mode("r1", recorded)
+                self.set_loop(status="escalated", run_id="r1", attempt=5, last_result="fail")
+                self.assertEqual(self.stop(env=ENFORCE),
+                                 {"systemMessage": "verify-loop: escalated — waiting for your decision "
+                                                   "(/verify-loop status)"})
+
+    def test_stale_owner_gate_follows_the_mode_recorded_for_the_run(self):
+        self.mode("interactive")
+        self.record_run_mode("r1", "full-auto")
+        self.set_loop(status="open", run_id="r1", attempt=1, last_result="fail", owner="verify-orchestrator",
+                      owner_at=util.now_iso(), owner_agent=self.owner_agent("dead"))
+        self.assert_full_auto_stale(self.stop(env=ENFORCE)["reason"])
+        self.mode("full-auto")
+        self.record_run_mode("r1", "interactive")
+        reason = self.stop(env=ENFORCE)["reason"]
+        self.assertIn("Ask the user which to do: (1) restart the Verify orchestrator", reason)
+        self.assertNotIn("Autonomy full-auto", reason)
+
+    def assert_full_auto_stale(self, reason):
+        self.assertIn("Autonomy full-auto: re-launch the Verify orchestrator once (the main session runs `", reason)
+        self.assertIn("run verify --agent herdr-agents:verify-orchestrator --kind verify", reason)
+        self.assertIn(f'`{util.vloop_cli()} skip --reason "full-auto: stale verify owner"`', reason)
+        self.assertNotIn("Ask the user", reason)
+
+    def test_full_auto_gone_owner(self):
+        self.mode("full-auto")
+        self.set_loop(status="open", run_id="r1", attempt=1, last_result="fail", owner="verify-orchestrator",
+                      owner_at=util.now_iso(), owner_agent=self.owner_agent("dead"))
+        out = self.stop(env=ENFORCE)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("its agent verify-1 is gone (status dead)", out["reason"])
+        self.assert_full_auto_stale(out["reason"])
+
+    def test_full_auto_silent_owner(self):
+        self.mode("full-auto")
+        old = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 3 * 86400))
+        self.set_loop(status="open", run_id="r1", attempt=1, owner="verify-orchestrator", owner_at=old)
+        out = self.stop(env=ENFORCE)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("the owner has been silent longer than gate.external_owner_ttl_min", out["reason"])
+        self.assert_full_auto_stale(out["reason"])
+
+    def test_auto_gone_owner_still_asks(self):
+        self.mode("auto")
+        self.set_loop(status="open", run_id="r1", attempt=1, last_result="fail", owner="verify-orchestrator",
+                      owner_at=util.now_iso(), owner_agent=self.owner_agent("dead"))
+        reason = self.stop(env=ENFORCE)["reason"]
+        self.assertIn("Ask the user which to do: (1) restart the Verify orchestrator", reason)
+        self.assertNotIn("Autonomy full-auto", reason)
+
+
 class IgnoredMsgTest(unittest.TestCase):
     def test_names_vloop_path(self):
         msg = hooks.ignored_msg({"repos": {"k": {"slug": "s", "touched": ["a"]}}}, ["k"], 2)

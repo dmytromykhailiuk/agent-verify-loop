@@ -1407,6 +1407,23 @@ def _judges(run_dir: Path) -> list[dict]:
     return sorted(out, key=lambda j: j["attempt"])
 
 
+FULL_AUTO_NOTE = "full-auto: attempt cap reached, change unverified"
+
+
+def full_auto_accept_line(run_id: str) -> str:
+    return f'Autonomy full-auto: run {_vl()} decide accept --run {run_id} --note "{FULL_AUTO_NOTE}"'
+
+
+def run_autonomy(ctx: dict | None) -> str:
+    """The autonomy mode `begin` recorded for the run; the live mode only for runs that recorded none."""
+    from . import autonomy
+
+    recorded = (ctx or {}).get("autonomy")
+    if recorded in autonomy.MODES:
+        return recorded
+    return autonomy.current(session_id=(ctx or {}).get("session_id"))
+
+
 def render_escalation(run_dir: Path) -> str:
     run_dir = Path(run_dir)
     ctx = _read_json(run_dir / "context.json", {}) or {}
@@ -1498,6 +1515,8 @@ def render_escalation(run_dir: Path) -> str:
         f"  Accept as is → {_vl()} decide accept --run {run_id}",
         f"  Stop, I'll take over → {_vl()} decide stop --run {run_id}",
     ]
+    if run_autonomy(ctx) == "full-auto":
+        tail.append(full_auto_accept_line(run_id))
     room = 25 - len(tail)
     if len(lines) > room:
         lines = lines[: room - 1] + ["  …"]

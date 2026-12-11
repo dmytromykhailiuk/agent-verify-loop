@@ -32,6 +32,12 @@ Only when agent-vault is installed (`$VL doctor` shows its path). `$V` is the CL
 4. Never apply a proposal to harness files (CLAUDE.md, AGENTS.md, skills, agents, hooks, settings, Codex config) or a
    repo's `.agent-verify-loop.json` without the user's explicit Apply.
 
+## Autonomy (`auto` / `full-auto` agent-worktree task)
+When the session context shows `Autonomy: auto` or `Autonomy: full-auto`, don't ask about proposals: no
+AskUserQuestion. Every proposal (harness, repo or vault) is **Later**: leave it pending, apply nothing, accept no vault
+proposal, and list each one (note, target path, one-line summary) in your final answer so the user can run
+`--proposals` later. The retro itself runs as usual.
+
 ## Otherwise — run a retro
 1. Pick the scope: a run the user names → `$VL retro-prep --run <id>`; else `$VL retro-prep` for this session (the
    id comes from `CLAUDE_CODE_SESSION_ID` / `CODEX_THREAD_ID`; pass `--session <id>` if the CLI can't find it).

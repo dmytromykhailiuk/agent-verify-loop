@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, paths, platforms, state, util
+from . import autonomy, config, paths, platforms, state, util
 from .platforms.base import HookEvent, Platform
 from .roles import AGENT, ALL_ROLES
 
@@ -437,12 +437,30 @@ def _herdr_agent_cmd() -> str:
         return "$HERDR_AGENT"
 
 
+def _restart_cmd(run_id) -> str:
+    return (f"`{_herdr_agent_cmd()} run verify --agent herdr-agents:verify-orchestrator --kind verify --prompt "
+            f"\"Continue vloop run {run_id} …\"`")
+
+
+def full_auto_stale_steps(loop: dict) -> str:
+    return (f"Autonomy full-auto: re-launch the Verify orchestrator once (the main session runs "
+            f"{_restart_cmd(loop.get('run_id'))}); if it goes stale again, run `{_vl()} skip --reason "
+            f"\"full-auto: stale verify owner\"` and report the change as unverified.")
+
+
+def full_auto_escalated(loop: dict) -> str:
+    from . import verdict
+
+    return (f"run {loop.get('run_id')} is escalated and nobody will answer in full-auto. "
+            f"{verdict.full_auto_accept_line(loop.get('run_id'))}, then report the change as unverified with its "
+            f"unfixed findings.")
+
+
 def stale_owner_steps(loop: dict) -> str:
     """What main can do with an open run whose external owner is gone or silent past the TTL."""
     run_id = loop.get("run_id")
     vl = _vl()
-    restart = (f"(1) restart the Verify orchestrator: the main session runs `{_herdr_agent_cmd()} run verify --agent "
-               f"herdr-agents:verify-orchestrator --kind verify --prompt \"Continue vloop run {run_id} …\"`")
+    restart = f"(1) restart the Verify orchestrator: the main session runs {_restart_cmd(run_id)}"
     if loop.get("last_result") in ("fail", "inconclusive"):
         here = (f"(2) continue it here: `{vl} status` shows where run {run_id} stopped, then its brief/spawn/judge "
                 f"steps (fail/inconclusive: `{vl} begin --rerun --run {run_id} --fix-notes -` after "
@@ -456,18 +474,34 @@ def stale_owner_steps(loop: dict) -> str:
     return f"Ask the user which to do: {restart}; {here}; {close}."
 
 
-def gate_reason(st: dict, keys: list[str]) -> str:
+def run_mode(loop: dict | None, sid: str | None) -> str:
+    from . import verdict
+
+    ctx = state.load_context((loop or {}).get("run_id")) or {"session_id": sid}
+    ctx.setdefault("session_id", sid)
+    return verdict.run_autonomy(ctx)
+
+
+def gate_reason(st: dict, keys: list[str], modes: dict | None = None) -> str:
     sentences, need_instr = [], False
     for k in keys:
         rs = st["repos"][k]
         loop = rs.get("loop") or {}
+        full = (modes or {}).get(k) == autonomy.FULL_AUTO
         run_id = loop.get("run_id")
         gone = state.owner_gone(loop) if loop.get("status") in state.OPEN and run_id else None
         if gone:
             agent = (loop.get("owner_agent") or {}).get("id") or "?"
+            steps = full_auto_stale_steps(loop) if full else stale_owner_steps(loop)
             sentences.append(
                 f"run {run_id} belongs to {loop['owner']}, but its agent {agent} is gone (status {gone}), so the run "
-                f"is stale and this session's changes are still unverified. {stale_owner_steps(loop)}")
+                f"is stale and this session's changes are still unverified. {steps}")
+        elif full and loop.get("status") in state.OPEN and run_id and loop.get("owner"):
+            sentences.append(
+                f"run {run_id} belongs to {loop['owner']} (its Herdr tab), but the owner has been silent longer "
+                f"than gate.external_owner_ttl_min. {full_auto_stale_steps(loop)}")
+        elif full and loop.get("status") == "escalated" and run_id:
+            sentences.append(full_auto_escalated(loop))
         elif loop.get("status") in state.OPEN and run_id and loop.get("owner"):
             sentences.append(
                 f"run {run_id} belongs to {loop['owner']} (its Herdr tab), but the owner has been silent longer "
@@ -636,7 +670,9 @@ def _gate(st: dict, sid: str, mode: str, payload: dict) -> dict | None:
         if t is not None and now - t < ttl:
             state.append_event(sid, "gate_wait", repo=k, reason="inflight")
             return None
-    if all((st["repos"][k].get("loop") or {}).get("status") == "escalated" for k in pend):
+    modes = {k: run_mode(st["repos"][k].get("loop"), sid) for k in pend}
+    if all((st["repos"][k].get("loop") or {}).get("status") == "escalated" and modes[k] != autonomy.FULL_AUTO
+           for k in pend):
         state.append_event(sid, "gate_wait", reason="escalated")
         return {"systemMessage": "verify-loop: escalated — waiting for your decision (/verify-loop status)"}
     msgs, docs_paths = [], []
@@ -688,7 +724,7 @@ def _gate(st: dict, sid: str, mode: str, payload: dict) -> dict | None:
         st["repos"][k].setdefault("gate", {}).setdefault("blocks", {})[fp] = n + 1
     state.save_session(st)
     _gate_event(sid, "gate_block", st, pend, fp, n + 1)
-    out = {"decision": "block", "reason": gate_reason(st, pend)}
+    out = {"decision": "block", "reason": gate_reason(st, pend, modes)}
     if msgs:
         out["systemMessage"] = " ".join(msgs)
     return out

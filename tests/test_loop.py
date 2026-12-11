@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "wp2"))
 import wp2helpers as h  # noqa: E402
 from wp2helpers import VL  # noqa: E402
+from helpers import write_task_autonomy  # noqa: E402
 from vlooplib import util  # noqa: E402
 
 
@@ -865,6 +866,128 @@ class VerifyOrchestratorLoopTest(h.Case):
         self.assertEqual(rc, 2)
         self.assertIn("--max-failed must be >= 0", err)
         self.assertIsNone(self.loop_state(self.root)["loop"].get("run_id"), "no run was started")
+
+
+class AutonomyLoopTest(h.Case):
+    """`begin` inside an agent-worktree task with an autonomy mode: attempt cap, explicit 0, mode in context.json."""
+    herdr = True
+
+    def setUp(self):
+        super().setUp()
+        h.os.environ["FAKE_HERDR_INTEGRATION"] = "3"
+        self.wt = self.tmp / "wt-state"
+        h.os.environ["AGENT_WORKTREE_STATE_DIR"] = str(self.wt)
+        self.root = self.make_repo()
+        self.prompt(self.root)
+        self.code_change(self.root)
+
+    def mode(self, m):
+        write_task_autonomy(self.wt, h.SID, m)
+
+    def fail_attempt(self, rid, n):
+        att = self.run_dir(rid) / f"attempt-{n}"
+        (att / "reviewer.json").write_text(json.dumps(h.reviewer_fail(status="new" if n == 1 else "still_present")))
+        return self.ok("judge", "--run", rid)
+
+    def rerun(self, rid, n, *extra):
+        self.edit(self.root, "src/a.js", f"export const try{n} = {n};\n", append=True)
+        return self.ok("begin", "--rerun", "--run", rid, "--fix-notes", "-", *extra, stdin=f"R1: attempt {n}",
+                       cwd=self.root)
+
+    def test_cap_and_mode_in_context(self):
+        cases = [("auto", (), 5), ("full-auto", (), 5), ("auto", ("--max-failed", "0"), 5),
+                 ("full-auto", ("--max-failed", "0"), 5), ("full-auto", ("--max-failed", "2"), 2),
+                 ("auto", ("--max-failed", "7"), 7)]
+        for m, extra, cap in cases:
+            with self.subTest(mode=m, extra=extra):
+                self.mode(m)
+                rid, _ = self.begin(self.root, "--qa", "none", *extra)
+                ctx = self.ctx(rid)
+                self.assertEqual((ctx["autonomy"], ctx["max_failed_attempts"]), (m, cap))
+                self.ok("skip", "--reason", "next case", cwd=self.root)
+                self.code_change(self.root, lines=31 + len(extra))
+
+    def test_interactive_unchanged(self):
+        for m in (None, "interactive", "turbo"):
+            with self.subTest(mode=m):
+                if m is not None:
+                    self.mode(m)
+                rid, _ = self.begin(self.root, "--qa", "none")
+                ctx = self.ctx(rid)
+                self.assertEqual(ctx["autonomy"], "interactive")
+                self.assertNotIn("max_failed_attempts", ctx)
+                self.ok("skip", "--reason", "next case", cwd=self.root)
+                self.code_change(self.root, lines=31)
+        rid, _ = self.begin(self.root, "--qa", "none", "--max-failed", "0")
+        self.assertEqual(self.ctx(rid)["max_failed_attempts"], 0, "0 still means no limit without a mode")
+
+    def test_config_cap(self):
+        self.write_config(loop={"autonomy_max_failed_attempts": 2})
+        self.mode("auto")
+        rid, _ = self.begin(self.root, "--qa", "none")
+        self.assertEqual(self.ctx(rid)["max_failed_attempts"], 2)
+
+    def test_verify_orchestrator_gets_the_cap(self):
+        h.os.environ.update(ORCH)
+        for m, extra, cap in (("auto", (), 5), ("full-auto", ("--max-failed", "0"), 5),
+                              ("interactive", ("--max-failed", "0"), 0), ("interactive", (), 0)):
+            with self.subTest(mode=m, extra=extra):
+                self.mode(m)
+                rid, _ = self.begin(self.root, "--qa", "none", *extra)
+                ctx = self.ctx(rid)
+                self.assertEqual((ctx["owner"], ctx["autonomy"], ctx["max_failed_attempts"]),
+                                 ("verify-orchestrator", m, cap))
+                self.ok("skip", "--reason", "next case", cwd=self.root)
+                self.code_change(self.root, lines=31 + len(extra))
+
+    def test_rerun_keeps_cap_and_explicit_zero_is_ignored(self):
+        self.mode("auto")
+        rid, _ = self.begin(self.root, "--qa", "none", "--max-failed", "3")
+        self.triage_output("checks")
+        self.brief(rid)
+        self.fail_attempt(rid, 1)
+        out = self.rerun(rid, 2, "--max-failed", "0")
+        self.assertIn("attempt 2 · failures 1/3", out)
+        self.assertEqual(self.ctx(rid)["max_failed_attempts"], 3)
+        self.fail_attempt(rid, 2)
+        self.rerun(rid, 3)
+        self.assertEqual(self.ctx(rid)["max_failed_attempts"], 3)
+
+    def test_mode_switched_on_mid_run_applies_the_cap(self):
+        rid, _ = self.begin(self.root, "--qa", "none")
+        self.triage_output("checks")
+        self.brief(rid)
+        self.fail_attempt(rid, 1)
+        self.mode("full-auto")
+        self.rerun(rid, 2)
+        ctx = self.ctx(rid)
+        self.assertEqual((ctx["autonomy"], ctx["max_failed_attempts"]), ("full-auto", 5))
+
+    def escalate(self, m):
+        self.write_config(loop={"autonomy_max_failed_attempts": 1})
+        self.mode(m)
+        rid, _ = self.begin(self.root, "--qa", "none")
+        self.triage_output("checks")
+        self.brief(rid)
+        out = self.fail_attempt(rid, 1)
+        self.assertTrue(out.startswith("RESULT: ESCALATE"), out)
+        return rid, out
+
+    def test_full_auto_escalation_names_accept(self):
+        rid, out = self.escalate("full-auto")
+        line = (f'Autonomy full-auto: run {VL} decide accept --run {rid} '
+                f'--note "full-auto: attempt cap reached, change unverified"')
+        self.assertIn(line, out.splitlines())
+        esc = out[out.index("verify-loop · ESCALATION"):]
+        self.assertLessEqual(len(esc.splitlines()), 25)
+        self.assertEqual(esc.splitlines()[-1], line)
+        self.ok("decide", "accept", "--run", rid, "--note", "full-auto: attempt cap reached, change unverified")
+        self.assertEqual(self.ctx(rid)["status"], "accepted")
+
+    def test_auto_escalation_unchanged(self):
+        _, out = self.escalate("auto")
+        self.assertNotIn("Autonomy full-auto", out)
+        self.assertIn('next: show this report to the user and ask with AskUserQuestion (header "Verify loop"):', out)
 
 
 class MainLoopUnchangedTest(h.Case):

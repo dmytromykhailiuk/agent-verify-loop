@@ -141,7 +141,7 @@ Never approve a sub-agent's permission or trust dialog on the user's behalf; sho
 
 - Your final answer states every unverified criterion and any `skip` or `stop`; never hide a skipped check.
 - Relay the loop's lines (begin, plan, consent, role lines, RESULT and status line) verbatim.
-- Never approve browser QA for the user.
+- Never approve browser QA for the user. Exception: when the context says `Autonomy: auto` or `full-auto`, first read `<skill_dir>/autonomy.md` (before `begin`); there `vloop` grants it itself.
 - If the user said not to verify at all: `$VL skip --reason "<their words>"` and tell them the change is unverified.
 - If the user said not to run QA (e.g. "без QA", "no QA", "only review", "no tests/browser"): pass `--qa none` to
   `begin` (or to `begin --rerun` if the loop is already open). It overrides triage and repo floors for every attempt
