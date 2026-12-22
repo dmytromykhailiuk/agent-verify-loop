@@ -105,6 +105,40 @@ class SummaryTest(EnvCase):
         self.assertTrue(classify.material_delta(s([row("src/a.ts", added=201)]), {"changed_lines": 400}, plan(),
                                                 self.cfg)[0])
 
+    def test_behaviour_markdown_and_build_text_are_not_docs(self):
+        for path in ("agents/x.md", "skills/a/SKILL.md", "prompts/p.md", ".claude/agents/x.md",
+                     ".claude/skills/a/SKILL.md", ".claude/prompts/p.md", "requirements.txt", "requirements-dev.txt",
+                     "requirements/base.txt", "constraints.txt", "CMakeLists.txt"):
+            with self.subTest(path=path):
+                s = classify.summarize([row(path)], self.cfg)
+                self.assertNotIn("docs", s["rows"][0]["flags"])
+                self.assertFalse(s["docs_only"])
+                self.assertFalse(classify.docs_only_paths([path], self.cfg))
+                self.assertNotEqual(classify.prefilter(s, False, self.cfg)["decision"], "skip")
+        self.assertEqual(classify.summarize([row("agents/x.md")], self.cfg)["source_files"], ["agents/x.md"])
+
+    def test_ordinary_markdown_stays_docs(self):
+        for path in ("README.md", "docs/agents/x.md", "CHANGELOG.md"):
+            with self.subTest(path=path):
+                self.assertTrue(classify.summarize([row(path)], self.cfg)["docs_only"])
+                self.assertTrue(classify.docs_only_paths([path], self.cfg))
+
+    def test_rename_or_copy_is_docs_only_when_both_sides_are(self):
+        for status in ("R", "C"):
+            for old, new, expected in (("src/app.py", "docs/app.md", False), ("agents/x.md", "docs/x.md", False),
+                                       ("docs/app.md", "src/app.py", False), ("docs/a.md", "docs/b.md", True)):
+                with self.subTest(status=status, old=old, new=new):
+                    s = classify.summarize([row(new, status, old=old)], self.cfg)
+                    self.assertEqual(s["docs_only"], expected)
+
+    def test_repo_config_appends_docs_exclude_globs(self):
+        root = self.tmp / "repo"
+        write(root / ".agent-verify-loop.json", json.dumps({"docs_exclude_globs": ["CLAUDE.md"]}))
+        cfg = config.load(root)
+        self.assertFalse(classify.docs_only_paths(["CLAUDE.md"], cfg))
+        self.assertFalse(classify.docs_only_paths(["agents/x.md"], cfg))
+        self.assertTrue(classify.docs_only_paths(["README.md"], cfg))
+
     def test_docs_only_paths(self):
         self.assertTrue(classify.docs_only_paths(["a.md", "docs/x.png"], self.cfg))
         self.assertFalse(classify.docs_only_paths(["a.md", "b.js"], self.cfg))

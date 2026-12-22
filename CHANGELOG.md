@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0 — 2026-12-22
+
+- The documentation classification changes for every repo that uses vloop. Markdown that defines agent behaviour and
+  text files that hold dependencies or build code are now verified: the new `docs_exclude_globs` (`agents/**`,
+  `skills/**`, `prompts/**`, `.claude/agents/**`, `.claude/skills/**`, `.claude/prompts/**`, `requirements*.txt`,
+  `requirements/**`, `constraints*.txt`, `CMakeLists.txt`) is never documentation, even when it matches `docs_globs`.
+  Without another flag such a path counts as source.
+- A renamed or copied file is documentation only when both the old and the new path are.
+- `docs_exclude_globs` is a repo config key and, like the other `*_globs`, appends to the defaults. `CLAUDE.md`,
+  `AGENTS.md`, `commands/**` and nested folders such as `plugins/*/agents/**` stay documentation unless the repo adds
+  them.
+
 ## 0.6.0 — 2026-12-11
 
 - Task autonomy modes. `vlooplib.autonomy.current()` reads the `autonomy` field (`interactive`, `auto`, `full-auto`)

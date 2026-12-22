@@ -173,7 +173,9 @@ Effective config = defaults ⊕ user config ⊕ repo config (allowed keys only) 
   (shared); the legacy `.claude/verify.json` is still read. `vloop repo-config init` creates one. Repo keys:
   `enabled`, `commands` (typecheck/lint/test commands with `{project}`/`{files}`), `app` (URL, start command),
   `auth`, `floors` (minimum QA scope / review tier), `specialists` (`{"security": "auto|on|off", "perf": …, "ux": …}`),
-  `*_globs` (including `security_globs`), `notes`. In a linked git worktree, a `.agent-verify-loop.local.json` or
+  `*_globs` (including `security_globs`, `docs_globs` and `docs_exclude_globs`), `notes`. Repo `*_globs` are appended
+  to the defaults, never replace them. A glob that contains `/` matches from the repo root; one without `/` matches a
+  file name in any folder. In a linked git worktree, a `.agent-verify-loop.local.json` or
   `.agent-verify-loop.json` missing from the worktree root is read from the main checkout; `vloop status --json`
   reports each repo's `main_root`.
 - **State**: `${XDG_STATE_HOME:-~/.local/state}/agent-verify-loop` (`VERIFY_STATE_DIR`). **Data** (browser toolbox,
@@ -187,6 +189,7 @@ Effective config = defaults ⊕ user config ⊕ repo config (allowed keys only) 
 | `platforms.codex.triage` | `{model, effort}` for `codex exec` triage (`null` model = Codex default). |
 | `platforms.codex.models` | `{reviewer, security, perf, ux, qa}` model names for Codex verifiers; `null` = the session's model. |
 | `triage.*`, `models.*`, `timeouts_s`, `loop.*` | Triage model and budget (sonnet/medium), reviewer/specialist/QA models per tier (`security`: `standard`, `high_risk` when triage rates the risk high, `delta`), per-role timeouts, attempt limits (`loop.autonomy_max_failed_attempts`: the limit in an autonomy mode, default 5). |
+| `docs_globs`, `docs_exclude_globs` | A path is documentation (a docs-only change is skipped) when it matches `docs_globs` and not `docs_exclude_globs`; a rename or copy only when both the old and the new path are. `docs_exclude_globs` defaults to `agents/**`, `skills/**`, `prompts/**`, `.claude/agents/**`, `.claude/skills/**`, `.claude/prompts/**`, `requirements*.txt`, `requirements/**`, `constraints*.txt`, `CMakeLists.txt`. `CLAUDE.md`, `AGENTS.md`, `commands/**` and nested folders such as `plugins/*/agents/**` stay documentation unless the repo adds them to `docs_exclude_globs`. Allowed in repo config. |
 | `specialists` | `{"security", "perf", "ux"}` each `auto` (default: triage decides), `on` or `off`. Allowed in repo config. |
 | `qa_browser_consent` | `ask` (default). Browser QA never starts without your answer, except in an agent-worktree `auto`/`full-auto` task (see [Autonomy modes](#autonomy-modes-agent-worktree)). |
 | `cost_source` | `auto` (default): take USD, tokens and wall/active/waiting/idle time of the main session and the loop's agents from [agent-cost](#integration-with-agent-cost) when it is installed, else vloop's own numbers. `own`: always vloop's own. `agent-cost`: like `auto`, but `retro-plan` prints a warning when agent-cost is unavailable. Allowed in repo config. |

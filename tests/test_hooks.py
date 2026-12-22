@@ -295,6 +295,13 @@ class GateTest(HookCase):
         self.assertIsNone(self.stop(env=ENFORCE))
         self.assertIsNone(self.stop(env=ENFORCE))
 
+    def test_j_behaviour_markdown_blocks(self):
+        self.touch(rel="agents/x.md")
+        out = self.stop(env=ENFORCE)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("agents/x.md", out["reason"])
+        self.assertNotIn("gate_skip_docs", self.event_names("s1"))
+
     def test_k_reverted_edit(self):
         self.touch()
         write(self.root / "a.js", "a\n")

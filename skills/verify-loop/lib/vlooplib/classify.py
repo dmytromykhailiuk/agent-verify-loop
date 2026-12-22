@@ -24,9 +24,15 @@ MANIFESTS = ("package.json", "pyproject.toml", "setup.py", "setup.cfg", "Cargo.t
 # --------------------------------------------------------------------------- summary (§2.9.1)
 
 
+def _docs_matcher(cfg: dict):
+    docs = util.path_matcher(cfg.get("docs_globs") or [])
+    exclude = util.path_matcher(cfg.get("docs_exclude_globs") or [])
+    return lambda path: docs(path) and not exclude(path)
+
+
 def summarize(rows: list[dict], cfg: dict) -> dict:
-    m = {k: util.path_matcher(cfg.get(f"{k}_globs") or []) for k in ("docs", "test", "config", "ignore", "ui", "risky",
-                                                                     "security")}
+    m = {k: util.path_matcher(cfg.get(f"{k}_globs") or []) for k in ("test", "config", "ignore", "ui", "risky", "security")}
+    docs = _docs_matcher(cfg)
     out = {"files": 0, "added": 0, "removed": 0, "changed_lines": 0, "rows": [],
            "ui_files": [], "risky_files": [], "security_files": [], "security_changed_lines": 0, "test_files": [], "config_files": [], "docs_files": [],
            "ignored_files": [], "new_files": [], "deleted_files": [], "renamed_files": [],
@@ -35,7 +41,9 @@ def summarize(rows: list[dict], cfg: dict) -> dict:
         path = r.get("path") or ""
         status = (r.get("status") or "M")[:1]
         flags = []
-        is_docs, is_test, is_cfg, is_ign = m["docs"](path), m["test"](path), m["config"](path), m["ignore"](path)
+        old = r.get("old_path")
+        is_docs = docs(path) and (status not in ("R", "C") or not old or docs(old))
+        is_test, is_cfg, is_ign = m["test"](path), m["config"](path), m["ignore"](path)
         if is_docs:
             flags.append("docs")
         if is_test:
@@ -103,7 +111,7 @@ def prefilter(summary: dict, whitespace_only: bool, cfg: dict) -> dict:
 
 
 def docs_only_paths(paths: list[str], cfg: dict) -> bool:
-    match = util.path_matcher(cfg.get("docs_globs") or [])
+    match = _docs_matcher(cfg)
     return bool(paths) and all(match(p) for p in paths)
 
 
