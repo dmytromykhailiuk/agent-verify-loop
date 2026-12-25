@@ -249,6 +249,9 @@ number so each can check the other (guardrails and vault sync need contract 2 an
 - **Without it (or with agent-vault contract 1):** nothing breaks. No guardrails block and no sync-prep; Lessons and notes are empty, the task files simply lack those sections, and the
   retro is "light only (no agent-vault)": metrics and the ledger are still updated.
 
+When `herdr-agent` has the `render` command, `vloop spawn retro` also prints `html: <path>`, an HTML page of the retro
+summary. Without it nothing changes.
+
 ## Verify orchestrator (herdr-agents >= 0.2.0)
 
 The Verify orchestrator features (root-session loops, Herdr transport at depth >= 1, `--kind verifier`, loop owner,

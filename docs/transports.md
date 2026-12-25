@@ -129,5 +129,10 @@ home. Its `herdr-agent version --json` must report `integration` ≥ 1; otherwis
   `herdr-agent status`), `spawn-wait` re-sends it from the agent's `prompt.md`. Exit 7 (`api_error`, the turn ended on a
   Claude Code API error) prints the hint and the resume command; `spawn-wait` then sends `continue`.
 - **Retro.** The retro agent also runs in a tab (`vloop spawn retro --run <id>`) when agent-vault is installed.
+- **HTML retro summary (optional).** After a retro run through `vloop spawn retro` or `spawn-wait retro` writes
+  `retro/result.md`, vloop runs `herdr-agent render --title "Retro <run id>" --project <repo name> <path>` with the CLI
+  found as above (no `integration` check, 20 s timeout). Exit 0 and an existing page path on the last stdout line add
+  the line `html: <absolute path>` to the output. No CLI, a CLI without `render` (exit 2), no page (exit 1), a timeout
+  or any other failure adds nothing and leaves the exit code unchanged.
 - **Hooks.** Events from a Herdr child are attributed to the root session (`HERDR_ROOT_SESSION_ID`, falling back to `HERDR_PARENT_SESSION_ID`), and the Stop
   gate is suppressed inside children.

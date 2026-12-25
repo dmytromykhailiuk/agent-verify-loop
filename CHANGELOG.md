@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 — 2026-12-25
+
+- After `vloop spawn retro` (or `spawn-wait retro`) writes `retro/result.md`, vloop calls
+  `herdr-agent render --title "Retro <run id>" --project <repo name> <path>` when that CLI is found, and prints an extra
+  `html: <absolute path>` line. The dependency is optional: without the CLI, with a herdr-agents that has no `render`,
+  or when no page is created within 20 s, the output is the same as before and the exit code does not change.
+
 ## 0.7.0 — 2026-12-22
 
 - The documentation classification changes for every repo that uses vloop. Markdown that defines agent behaviour and

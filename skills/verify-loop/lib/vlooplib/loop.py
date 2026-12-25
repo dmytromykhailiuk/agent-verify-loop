@@ -1067,7 +1067,8 @@ def cmd_spawn_wait(args) -> int:
 
 
 def _spawn_retro(ctx: dict, timeout: float | None, wait: bool = False) -> int:
-    from . import transports
+    from . import gitsnap, transports
+    from .transports import herdr
 
     run_id = ctx["run_id"]
     rd = _rd(ctx)
@@ -1131,7 +1132,10 @@ def _spawn_retro(ctx: dict, timeout: float | None, wait: bool = False) -> int:
         result = res.result or ""
         util.atomic_write_text(rd / "retro" / "result.md", result)
         first = next((ln.strip() for ln in result.splitlines() if ln.strip()), "(no message)")
-        _out([f"retro: done · {first} · {dur}", result.rstrip()])
+        lines = [f"retro: done · {first} · {dur}", result.rstrip()]
+        name = os.path.basename(gitsnap.main_root_of(cwd) or cwd)
+        page = herdr.render_report(rd / "retro" / "result.md", f"Retro {run_id}", name)
+        _out(lines + [f"html: {page}"] if page else lines)
         return 0
     detail = (res.stderr.strip().splitlines() or [""])[-1][:200]
     print(f"retro: {status} · {detail} · {dur}" if detail else f"retro: {status} · {dur}")

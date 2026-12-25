@@ -46,5 +46,6 @@ proposal, and list each one (note, target path, one-line summary) in your final 
      vault is a plugin; "spawn the custom agent `vault-keeper` …" in Codex): spawn it in the background.
    - `$VL spawn retro --run <id>` line (a transport with retro support, i.e. an extension such as tabs): one Bash call in the background; wait
      for the notification. Exit 3 → show the user the dialog snapshot and ask; never answer it yourself.
-3. When it reports back, relay 2–5 lines: outcome, what went well/badly, lessons created or updated, and any
-   proposals (then handle them as in `--proposals`, steps 2–4).
+3. When it reports back, show a `html:` line, if printed, to the user on its own line, and relay 2–5 lines: outcome,
+   what went well/badly, lessons created or updated, and any proposals (then handle them as in `--proposals`,
+   steps 2–4).

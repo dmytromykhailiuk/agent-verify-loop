@@ -101,7 +101,7 @@ the same way so permission rules match. The session id comes from `--session`, `
    anything**. A full retro task already contains the vault-sync section when sync is eligible (`retro-plan` prints
    `sync: included in the retro task`); `sync-prep` never rewrites a retro task.
    - `retro: full` → launch it exactly as the `next:` line says, in the background. When the retro reports back, relay
-     2–5 lines. If the output lists pending proposals (agent-vault only), follow `verify-retro` (`--proposals`): ask
+     2–5 lines; show a `html:` line to the user on its own line. If the output lists pending proposals (agent-vault only), follow `verify-retro` (`--proposals`): ask
      per proposal (Apply / Reject / Later), apply only on an explicit Apply.
    - `retro: light` → relay the line. `light only (no agent-vault)` means no vault is installed: that is expected,
      not an error.

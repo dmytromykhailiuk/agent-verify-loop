@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import textwrap
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "wp2"))
@@ -434,6 +436,40 @@ class HerdrCommandLineTest(h.HermeticCase):
         self.assertEqual(herdr.wait_cmd("id1", 30), [self.bin, "wait", "id1", "--close", "--json", "--timeout", "30"])
 
 
+class RenderReportTest(HermeticCase):
+    def setUp(self):
+        super().setUp()
+        self.report = self.tmp / "result.md"
+        self.report.write_text("# r")
+        self.page = self.report.with_suffix(".html")
+        self.page.write_text("<html></html>")
+
+    def render(self, script: str) -> str | None:
+        os.environ["VERIFY_HERDR_AGENT"] = str(exe(self.tmp / "cli" / "herdr-agent", f"#!/bin/sh\n{script}\n"))
+        return herdr.render_report(self.report, "Retro R", "repo")
+
+    def test_page_is_the_last_stdout_line(self):
+        self.assertEqual(self.render(f"echo note; echo '{self.page}'"), str(self.page))
+
+    def test_no_page(self):
+        for script in (f"echo '{self.page}'; exit 1", f"echo '{self.page}'; exit 2", "exit 0",
+                       f"echo '{self.page}.gone'", "echo result.html", "printf '\\377'"):
+            with self.subTest(script=script):
+                self.assertIsNone(self.render(script))
+
+    def test_missing_cli(self):
+        os.environ["VERIFY_HERDR_AGENT"] = str(self.tmp / "missing")
+        self.assertIsNone(herdr.render_report(self.report, "Retro R", "repo"))
+
+    def test_broken_cli(self):
+        os.environ["VERIFY_HERDR_AGENT"] = str(exe(self.tmp / "cli" / "herdr-agent", "#!/nonexistent\n"))
+        self.assertIsNone(herdr.render_report(self.report, "Retro R", "repo"))
+
+    def test_timeout(self):
+        with mock.patch.object(herdr, "RENDER_TIMEOUT_S", 0.2):
+            self.assertIsNone(self.render(f"echo '{self.page}'; exec sleep 30"))
+
+
 class HeadlessArgvTest(HermeticCase):
     def setUp(self):
         super().setUp()
@@ -778,7 +814,7 @@ class ExitCodeTest(h.Case):
         self.assertEqual(lines[1:], ["Retro recorded: 1 lesson.", "- lesson x"])
         self.assertEqual((self.run_dir(self.rid) / "retro" / "result.md").read_text(),
                          "Retro recorded: 1 lesson.\n- lesson x")
-        call = self.herdr_calls()[-1]
+        call = next(c for c in self.herdr_calls() if c[0] == "run")
         self.assertEqual(call[:3], ["run", "vault-retro", "--model"])
         self.assertEqual(call[call.index("--cwd") + 1], str(self.root))
         names = [e["event"] for e in self.events()]
@@ -789,6 +825,54 @@ class ExitCodeTest(h.Case):
         row = json.loads(ledger.read_text())
         self.assertEqual((row["ts"], row["retro"], row["run_id"]), ("2026-01-01T00:00:00Z", "full", self.rid))
         self.assertIn("retro", row["cost_usd"])
+
+    def spawn_retro(self, render: dict | None = None) -> list[str]:
+        (self.run_dir(self.rid) / "retro").mkdir(exist_ok=True)
+        (self.run_dir(self.rid) / "retro" / "task.md").write_text("retro task")
+        self.herdr_role("retro", exit=0, result="Retro recorded.")
+        if render is not None:
+            (self.tmp / "herdr" / "render.json").write_text(json.dumps(render))
+        rc, out, _ = self.vl("spawn", "retro", "--run", self.rid)
+        self.assertEqual(rc, 0)
+        lines = out.splitlines()
+        self.assertRegex(lines[0], r"^retro: done · Retro recorded\. · \d+s$")
+        return lines[1:]
+
+    def renders(self) -> list[list[str]]:
+        return [c for c in self.herdr_calls() if c[0] == "render"]
+
+    def test_retro_html_line(self):
+        lines = self.spawn_retro({})
+        result = self.run_dir(self.rid) / "retro" / "result.md"
+        self.assertEqual(lines, ["Retro recorded.", f"html: {result.with_suffix('.html')}"])
+        self.assertEqual(self.renders(), [["render", "--title", f"Retro {self.rid}", "--project", self.root.name,
+                                           str(result)]])
+
+    def test_retro_html_project_is_the_repository_in_a_linked_worktree(self):
+        wt = self.tmp / "task-slug"
+        subprocess.run(["git", "-C", str(self.root), "worktree", "add", "-q", "-b", "task/x", str(wt)], check=True,
+                       capture_output=True)
+        context = self.run_dir(self.rid) / "context.json"
+        doc = json.loads(context.read_text())
+        doc["repo"]["root"] = str(wt)
+        context.write_text(json.dumps(doc))
+        self.spawn_retro({})
+        self.assertEqual(self.renders()[0][4], self.root.name)
+
+    def test_retro_output_unchanged_with_a_cli_without_render(self):
+        self.assertEqual(self.spawn_retro(), ["Retro recorded."])
+        self.assertEqual(len(self.renders()), 1)
+
+    def test_retro_output_unchanged_when_no_page_is_created(self):
+        self.assertEqual(self.spawn_retro({"exit": 1, "page": False, "stdout": ""}), ["Retro recorded."])
+
+    def test_retro_output_unchanged_when_the_cli_is_gone(self):
+        wrapper = exe(self.tmp / "vanishing" / "herdr-agent",
+                      f'#!/bin/sh\n[ "$1" = run ] && rm "$0"\nexec "{sys.executable}" "{FAKE_HERDR}" "$@"\n')
+        os.environ["VERIFY_HERDR_AGENT"] = str(wrapper)
+        self.assertEqual(self.spawn_retro({}), ["Retro recorded."])
+        self.assertFalse(wrapper.exists())
+        self.assertEqual(self.renders(), [])
 
 
 class HybridLoopTest(h.Case):

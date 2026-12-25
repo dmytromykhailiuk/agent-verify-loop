@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Test double for herdr-agent `run` / `wait`. Behaviour comes from FAKE_HERDR_DIR/<role>.json (role = reviewer, qa
+"""Test double for herdr-agent `run` / `wait` / `render` (`render` exits 2, like a CLI without it, unless
+FAKE_HERDR_DIR/render.json exists: {"exit": 0, "page": true, "stdout": "…"}). Behaviour comes from FAKE_HERDR_DIR/<role>.json (role = reviewer, qa
 or retro; `wait` uses wait-<role>.json when present):
   {"exit": 0, "verdict": {...} | null,   # written to <attempt dir>/<role>.json (the path from --prompt)
    "result": "final message" | null,     # "@verdict" → a message with the verdict in a ```json fence
@@ -21,6 +22,18 @@ if cmd == "version":
 d = Path(os.environ["FAKE_HERDR_DIR"])
 with open(d / "calls.jsonl", "a") as f:
     f.write(json.dumps({"argv": argv}) + "\n")
+if cmd == "render":
+    if len(argv) != 6 or argv[1] != "--title" or argv[3] != "--project":
+        sys.exit(2)
+    cfgfile = d / "render.json"
+    if not cfgfile.exists():
+        sys.exit(2)
+    cfg = json.loads(cfgfile.read_text())
+    page = Path(argv[5]).with_suffix(".html")
+    if cfg.get("page", True):
+        page.write_text("<html></html>")
+    print(cfg.get("stdout", str(page)))
+    sys.exit(int(cfg.get("exit", 0)))
 if cmd == "status":
     sf = d / "status.json"
     print(sf.read_text() if sf.exists() else json.dumps({"id": argv[1], "last_prompt_at_ns": 1}))

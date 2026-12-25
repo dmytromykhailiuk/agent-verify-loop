@@ -15,6 +15,7 @@ from .base import HookContext, SpawnResult, Transport
 
 EXIT_STATUS = {0: "done", 3: "blocked", 4: "timeout", 5: "dead", 6: "no_result", 7: "api_error"}
 MIN_INTEGRATION = 1
+RENDER_TIMEOUT_S = 20
 KIND_INTEGRATION = 3
 VERIFY_KIND = "verify"
 VERIFIER_KIND = "verifier"
@@ -259,6 +260,23 @@ def _parse_doc(out: str) -> dict | None:
         except ValueError:
             continue
     return None
+
+
+def render_report(path: str | Path, title: str, project: str) -> str | None:
+    """HTML twin of a Markdown report through `herdr-agent render`; None when there is no CLI or no page."""
+    import subprocess
+
+    binary = herdr_agent()
+    if not binary:
+        return None
+    try:
+        p = subprocess.run([binary, "render", "--title", title, "--project", project, str(path)], capture_output=True,
+                           text=True, errors="replace", timeout=RENDER_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = p.stdout.strip().splitlines()
+    page = lines[-1].strip() if p.returncode == 0 and lines else ""
+    return page if os.path.isabs(page) and os.path.isfile(page) else None
 
 
 def run_herdr(cmd: list[str], timeout_s: float) -> tuple[int, dict | None, str]:
